@@ -51,6 +51,7 @@ impl Ctx {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let settings = RenderSettings::default().with_memory_settings(MemorySettings {
@@ -122,6 +123,7 @@ impl Ctx {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let pixmap = solid_pixmap(size, color);
         self.queue.write_texture(

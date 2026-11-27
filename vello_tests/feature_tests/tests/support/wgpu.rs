@@ -44,6 +44,7 @@ pub(crate) fn render(elements: &[ProbeFeature]) -> Pixmap {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         image_texture.as_image_copy(),
@@ -89,6 +90,7 @@ pub(crate) fn render(elements: &[ProbeFeature]) -> Pixmap {
         format: config.format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
 
     let depth = Renderer::create_depth_texture_view(&device, &size);

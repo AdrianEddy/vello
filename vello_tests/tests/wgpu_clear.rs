@@ -58,6 +58,7 @@ fn assert_rect_clear_matches_viewport_clear(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let (mut renderer, mut resources) = Renderer::new(
