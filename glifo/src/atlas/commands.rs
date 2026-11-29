@@ -22,6 +22,7 @@ use crate::color::{AlphaColor, Srgb};
 use crate::kurbo::{Affine, BezPath, Rect};
 use crate::peniko::{BlendMode, Gradient};
 use vello_common::paint::PaintType;
+use vello_common::strip_generator::CoverageTransfer;
 
 /// Paint type for atlas commands.
 #[derive(Clone, Debug)]
@@ -66,8 +67,9 @@ pub enum AtlasCommand {
     SetPaint(AtlasPaint),
     /// Set the paint transform.
     SetPaintTransform(Affine),
-    /// Fill a path with the current paint and transform.
-    FillPath(Arc<BezPath>),
+    /// Fill a path with the current paint and transform, mapping its coverage through a
+    /// transfer.
+    FillPath(Arc<BezPath>, CoverageTransfer),
     /// Fill a rectangle with the current paint and transform.
     FillRect(Rect),
     /// Push a clip layer defined by a path.
@@ -135,9 +137,11 @@ impl DrawSink for AtlasCommandRecorder {
     }
 
     #[inline]
-    fn fill_path(&mut self, path: &BezPath) {
-        self.commands
-            .push(AtlasCommand::FillPath(Arc::new(path.clone())));
+    fn fill_path(&mut self, path: &BezPath, coverage_transfer: CoverageTransfer) {
+        self.commands.push(AtlasCommand::FillPath(
+            Arc::new(path.clone()),
+            coverage_transfer,
+        ));
     }
 
     #[inline]
