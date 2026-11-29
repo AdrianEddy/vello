@@ -7,7 +7,9 @@ use crate::atlas::{AtlasPaint, AtlasSlot};
 use crate::color::{AlphaColor, Srgb};
 use crate::kurbo::{Affine, BezPath, Rect, Shape};
 use crate::peniko::BlendMode;
+use alloc::sync::Arc;
 use vello_common::paint::{Image, ImageSource, PaintType, Tint};
+use vello_common::pixmap::Pixmap;
 
 // TODO: This trait is only temporary and will hopefully be replaced once we have a better
 // unifying imaging API.
@@ -85,6 +87,15 @@ pub trait GlyphRenderer: DrawSink {
 
     /// Get the currently active paint.
     fn current_paint(&self) -> &PaintType;
+
+    /// Construct the [`ImageSource`] for drawing a bitmap glyph that is not in the atlas, or
+    /// `None` if this renderer cannot draw it.
+    ///
+    /// Glyphs without a source are skipped and reported with
+    /// [`GlyphSkipReason::UncachedBitmapUnsupported`](crate::GlyphSkipReason::UncachedBitmapUnsupported).
+    fn uncached_bitmap_image_source(&self, pixmap: Arc<Pixmap>) -> Option<ImageSource> {
+        Some(ImageSource::Pixmap(pixmap))
+    }
 
     // Hopefully we can get rid of those below in the future.
 
