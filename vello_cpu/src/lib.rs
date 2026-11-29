@@ -195,7 +195,7 @@ pub use render::{
 #[cfg(feature = "text")]
 pub use glifo::Glyph;
 #[cfg(feature = "text")]
-pub use glifo::HintCacheConfig;
+pub use glifo::{GlyphMaintenance, HintCacheConfig};
 #[cfg(feature = "text")]
 pub use text::{CpuGlyphRunBackend, GlyphRunBuilder};
 pub use vello_common::reexports::cpu::*;

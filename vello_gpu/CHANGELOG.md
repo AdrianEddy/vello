@@ -21,15 +21,18 @@ This release has an [MSRV][] of 1.89.
 - `WebGlRenderOptions::flip_y`, which can be disabled so that `readPixels` returns rows top-down. (by [@LaurenzV][])
 - Support for `FilterPrimitive::ColorMatrix`, behind the `filter_color_matrix` feature (enabled by default through `all_shader_features`). ([#1765][] by [@AdrianEddy][], [@waywardmonkeys][])
 - Support for coverage transfers on filled outline glyphs via `GlyphRunBuilder::coverage_transfer` and `glifo::CoverageTransfer`. (by [@AdrianEddy][])
+- `RenderSettings::with_glyph_maintenance` and `Resources::maintain_glyphs`, to age the glyph caches once per frame instead of after every render, and a re-export of `GlyphMaintenance`. The setting is kept across `reset_and_shrink`. ([#1788][] by [@AdrianEddy][])
 
 ### Changed
 
 - Breaking change: `Scene::reset_and_resize` and `Scene::reset_and_shrink` have been removed in favor of `Scene::reset_with`. (by [@LaurenzV][])
 - The WebGL bootstrap module in `webgl_bootstrap::JS_MODULE` uses computed keys (`["gl"]`) for the property names the renderer reads, so formatters and lint fixes that drop redundant quotes can't expose them to minifiers that rename properties. ([#2086][] by [@grebmeg][])
+- Glyphs evicted from the atlas are cleared at the start of the next render, in one pass per atlas page. On wgpu this makes large evictions much faster. (by [@AdrianEddy][])
 
 ### Fixed
 
 - A panic in `render` on color bitmap glyphs that were not in the glyph atlas. They are now drawn from the glyph atlas when atlas caching is enabled and they fit in it, and otherwise skipped and reported in the error that filling or stroking the glyph run returns. (by [@AdrianEddy][])
+- The wgpu renderer no longer clears glyphs evicted by a render before that render's commands run. (by [@AdrianEddy][])
 
 ## [0.4.0][] - 2026-11-11
 
@@ -423,6 +426,7 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#1778]: https://github.com/linebender/vello/pull/1778
 [#1779]: https://github.com/linebender/vello/pull/1779
 [#1781]: https://github.com/linebender/vello/pull/1781
+[#1788]: https://github.com/linebender/vello/pull/1788
 [#1791]: https://github.com/linebender/vello/pull/1791
 [#1792]: https://github.com/linebender/vello/pull/1792
 [#1794]: https://github.com/linebender/vello/pull/1794

@@ -17,6 +17,7 @@ This release has an [MSRV][] of 1.89.
 - `HintCacheConfig`, which sets how many hinting instances a `HintCache` keeps. Set it with `HintCache::with_config` or `GlyphPrepCache::with_hint_cache_config`, and read it with `HintCache::config` or `GlyphPrepCache::hint_cache_config`. The default stays at 16; raise it when a frame draws more combinations of font, size, and variation setting, or every hinted run rebuilds its hinting data. (by [@grebmeg][])
 - `GlyphRenderer::uncached_bitmap_image_source`, with which a renderer declines bitmap glyphs it cannot draw from their pixmaps; they are skipped and reported. (by [@AdrianEddy][])
 - `GlyphRunBuilder::coverage_transfer`, which maps the coverage of filled outline glyphs through a `CoverageTransfer` (re-exported from `vello_common`). Each distinct transfer is cached separately. (by [@AdrianEddy][])
+- `GlyphMaintenance`, which selects whether a renderer runs glyph cache maintenance after every render or only when asked to. ([#1788][] by [@AdrianEddy][])
 
 ### Changed
 
@@ -119,6 +120,7 @@ Glifo moved to the Vello repo in [#1539][] and was prepared for release by [@con
 [#1672]: https://github.com/linebender/vello/pull/1672
 [#1774]: https://github.com/linebender/vello/pull/1774
 [#1785]: https://github.com/linebender/vello/pull/1785
+[#1788]: https://github.com/linebender/vello/pull/1788
 [#1890]: https://github.com/linebender/vello/pull/1890
 [#1936]: https://github.com/linebender/vello/pull/1936
 [#1939]: https://github.com/linebender/vello/pull/1939
