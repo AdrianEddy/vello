@@ -8,7 +8,7 @@ use crate::atlas::key::subpixel_offset;
 use crate::atlas::{AtlasSlot, GlyphAtlas, GlyphCacheKey, ImageCache, RasterMetrics};
 use crate::colr::ColrPainter;
 use crate::glyph::{
-    AtlasCacher, CachedGlyphType, GlyphBitmap, GlyphColr, GlyphOutline, GlyphType,
+    AtlasCacher, CachedGlyphType, GlyphBitmap, GlyphColr, GlyphOutline, GlyphSkipReason, GlyphType,
     OutlineCacheSession, PreparedGlyph,
 };
 use crate::interface::{DrawSink, GlyphRenderer};
@@ -22,7 +22,7 @@ use kurbo::{Affine, BezPath, Rect, Shape};
 use peniko::color::palette::css::BLACK;
 use peniko::color::{AlphaColor, Srgb};
 use peniko::{Extend, ImageQuality, ImageSampler};
-use vello_common::paint::{Image, ImageSource, Tint, TintMode};
+use vello_common::paint::{Image, Tint, TintMode};
 
 /// Outcome of a cache-first render attempt.
 ///
@@ -60,7 +60,6 @@ pub(crate) fn fill_glyph(
                     paint_transform,
                 );
             }
-            GlyphType::Bitmap(glyph) => render_uncached_bitmap_glyph(renderer, glyph, transform),
             GlyphType::Colr(glyph) => {
                 let context_color = renderer.get_context_color();
                 render_uncached_colr_glyph(
@@ -102,22 +101,6 @@ pub(crate) fn fill_glyph(
                 transform,
                 paint_transform,
             );
-        }
-        GlyphType::Bitmap(glyph) => {
-            if let Some(key) = cache_key.take()
-                && let CacheResult::CachedAndRendered = insert_and_render_bitmap(
-                    renderer,
-                    &glyph,
-                    transform,
-                    key,
-                    glyph_atlas,
-                    image_cache,
-                )
-            {
-                return;
-            }
-
-            render_uncached_bitmap_glyph(renderer, glyph, transform);
         }
         GlyphType::Colr(glyph) => {
             if let Some(key) = cache_key.take()
@@ -161,7 +144,7 @@ pub(crate) fn stroke_glyph(
                     paint_transform,
                 );
             }
-            GlyphType::Bitmap(_) | GlyphType::Colr(_) => {
+            GlyphType::Colr(_) => {
                 fill_glyph(renderer, prepared_glyph, atlas_cacher, outline_cache);
             }
         };
@@ -196,10 +179,33 @@ pub(crate) fn stroke_glyph(
                 paint_transform,
             );
         }
-        GlyphType::Bitmap(_) | GlyphType::Colr(_) => {
+        GlyphType::Colr(_) => {
             fill_glyph(renderer, prepared_glyph, atlas_cacher, outline_cache);
         }
     }
+}
+
+/// Fill a bitmap glyph, using the glyph atlas when possible and falling back
+/// to drawing its pixmap otherwise.
+///
+/// Fails if the glyph is not drawn from the atlas and the renderer cannot draw
+/// its pixmap.
+pub(crate) fn fill_bitmap_glyph(
+    renderer: &mut impl GlyphRenderer,
+    glyph: GlyphBitmap,
+    transform: Affine,
+    cache_key: Option<GlyphCacheKey>,
+    atlas_cacher: &mut AtlasCacher<'_>,
+) -> Result<(), GlyphSkipReason> {
+    if let AtlasCacher::Enabled(glyph_atlas, image_cache) = atlas_cacher
+        && let Some(key) = cache_key
+        && let CacheResult::CachedAndRendered =
+            insert_and_render_bitmap(renderer, &glyph, transform, key, glyph_atlas, image_cache)
+    {
+        return Ok(());
+    }
+
+    render_uncached_bitmap_glyph(renderer, glyph, transform)
 }
 
 fn fill_uncached_outline_glyph(
@@ -234,9 +240,11 @@ fn render_uncached_bitmap_glyph(
     renderer: &mut impl GlyphRenderer,
     glyph: GlyphBitmap,
     outline_transform: Affine,
-) {
+) -> Result<(), GlyphSkipReason> {
     let image = Image {
-        image: ImageSource::Pixmap(glyph.pixmap),
+        image: renderer
+            .uncached_bitmap_image_source(glyph.pixmap)
+            .ok_or(GlyphSkipReason::UncachedBitmapUnsupported)?,
         sampler: ImageSampler {
             x_extend: Extend::Pad,
             y_extend: Extend::Pad,
@@ -250,6 +258,7 @@ fn render_uncached_bitmap_glyph(
     renderer.set_paint_image(image);
     renderer.fill_rect(&glyph.area);
     renderer.restore_state(state);
+    Ok(())
 }
 
 fn render_uncached_colr_glyph(
@@ -437,10 +446,6 @@ fn insert_and_render_bitmap(
     glyph_atlas: &mut GlyphAtlas,
     image_cache: &mut ImageCache,
 ) -> CacheResult {
-    if !supports_atlas_caching(&transform, CachedGlyphType::Bitmap) {
-        return CacheResult::UnsupportedTransform;
-    }
-
     let width = glyph.pixmap.width();
     let height = glyph.pixmap.height();
 
@@ -651,24 +656,20 @@ pub fn replay_atlas_commands(commands: &mut Vec<AtlasCommand>, target: &mut impl
 /// Returns `true` if the transform is safe for atlas-cached glyph rendering.
 #[inline]
 pub(crate) fn supports_atlas_caching(transform: &Affine, glyph_type: CachedGlyphType) -> bool {
-    // TODO: Investigate whether we can support arbitrary mirroring. From some
-    // initial experiments, allowing x-mirroring leads to slightly shifted glyphs, so
-    // we don't support this now. Y-mirroring also needs more consideration.
-
     let [a, _, _, d, _, _] = transform.as_coeffs();
 
     match glyph_type {
         // For those glyphs, we expect any scaling factor to have been completely absorbed. Due to the fact
         // that we had to apply a flip transform for outlines, the y-scaling factor is expected to be negative.
         CachedGlyphType::Outline | CachedGlyphType::Colr(_) => {
+            // TODO: Investigate whether we can support arbitrary mirroring. From some
+            // initial experiments, allowing x-mirroring leads to slightly shifted glyphs, so
+            // we don't support this now. Y-mirroring also needs more consideration.
             !transform.has_non_unit_skew_or_scale() && a.is_sign_positive() && d.is_sign_negative()
         }
-        // For bitmap glyphs, we need to relax the condition a bit, since bitmap glyphs already have a fixed
-        // size and thus might not correspond 100% to the font size. Therefore, they likely don't have a unit
-        // transform.
-        CachedGlyphType::Bitmap => {
-            !transform.has_skew() && a.is_sign_positive() && d.is_sign_positive()
-        }
+        // A bitmap entry holds the strike's pixels, which no transform changes, and it is drawn
+        // with the full transform.
+        CachedGlyphType::Bitmap => true,
     }
 }
 
@@ -693,10 +694,6 @@ mod tests {
 
     #[test]
     fn rejects_skewed_transforms() {
-        assert!(!supports_atlas_caching(
-            &Affine::new([1.0, 0.1, 0.0, 1.0, 0.0, 0.0]),
-            CachedGlyphType::Bitmap
-        ));
         assert!(!supports_atlas_caching(
             &Affine::skew(0.2, 0.0),
             CachedGlyphType::Outline
@@ -740,26 +737,6 @@ mod tests {
         assert!(!supports_atlas_caching(
             &Affine::scale_non_uniform(1.0, 1.0),
             CachedGlyphType::Outline
-        ));
-    }
-
-    #[test]
-    fn bitmap_allows_positive_scales_only() {
-        assert!(supports_atlas_caching(
-            &Affine::scale_non_uniform(1.0, 1.0),
-            CachedGlyphType::Bitmap
-        ));
-        assert!(supports_atlas_caching(
-            &Affine::scale_non_uniform(2.0, 3.0),
-            CachedGlyphType::Bitmap
-        ));
-        assert!(!supports_atlas_caching(
-            &Affine::scale_non_uniform(1.0, -1.0),
-            CachedGlyphType::Bitmap
-        ));
-        assert!(!supports_atlas_caching(
-            &Affine::scale_non_uniform(-1.0, 1.0),
-            CachedGlyphType::Bitmap
         ));
     }
 }

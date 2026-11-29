@@ -22,7 +22,7 @@ use crate::kurbo::Rect;
 use crate::kurbo::Vec2;
 use crate::kurbo::{self, Affine, BezPath, Diagonal2, Join, Line, ParamCurve as _, PathSeg, Shape};
 use crate::peniko::FontData;
-use crate::renderer::{fill_glyph, render_cached_glyph, stroke_glyph};
+use crate::renderer::{fill_bitmap_glyph, fill_glyph, render_cached_glyph, stroke_glyph};
 use crate::util::{AffineExt, biased_floor, biased_fract};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -103,6 +103,11 @@ pub enum GlyphSkipReason {
     BitmapDecodeFailed,
     /// No renderable color, bitmap, or outline representation was found.
     NoRenderableRepresentation,
+    /// The glyph is a bitmap that could not be drawn from the glyph atlas (caching is disabled
+    /// or the atlas is full), and the renderer cannot draw it otherwise.
+    ///
+    /// See [`GlyphRenderer::uncached_bitmap_image_source`](crate::GlyphRenderer::uncached_bitmap_image_source).
+    UncachedBitmapUnsupported,
 }
 
 /// Synthetic embolden settings for a glyph run.
@@ -173,8 +178,6 @@ const BLACK_PACKED: u32 = PremulRgba8 {
 pub(crate) enum GlyphType<'a> {
     /// An outline glyph.
     Outline(GlyphOutline),
-    /// A bitmap glyph.
-    Bitmap(GlyphBitmap),
     /// A COLR glyph.
     Colr(Box<GlyphColr<'a>>),
 }
@@ -475,16 +478,18 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
 
         let hinted = hinting_instance.is_some();
 
-        let colr_bitmap_cache_enabled = self
-            .atlas_cacher
-            .config()
-            .is_some_and(|config| draw_props.font_size <= config.max_cached_font_size);
         // Outline and COLR atlas entries are rasterized for an upright run at its font size, and
         // their cache keys hold no transform, so only runs drawn upright at that size may use
         // them: those whose scale was absorbed into the font size, leaving an identity linear
         // part, which every glyph of the run shares.
         let [a, b, c, d, _, _] = draw_props.effective_transform.as_coeffs();
-        let colr_cache_enabled = colr_bitmap_cache_enabled && [a, b, c, d] == [1.0, 0.0, 0.0, 1.0];
+        let colr_cache_enabled = self
+            .atlas_cacher
+            .config()
+            .is_some_and(|config| draw_props.font_size <= config.max_cached_font_size)
+            && [a, b, c, d] == [1.0, 0.0, 0.0, 1.0];
+        // A bitmap entry has the size of its strike, whatever the font size.
+        let bitmap_cache_enabled = self.atlas_cacher.config().is_some();
         let outline_cache_enabled = colr_cache_enabled
             // Due to the various parameters that would need to be considered in the cache key,
             // we never cache stroked outlines for now. For COLR and bitmap, this doesn't matter
@@ -678,7 +683,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
 
                 // Bitmaps are not hinted and have no sub-pixel offset or
                 // context color; variation coords are irrelevant for fixed strikes.
-                let cache_key = colr_bitmap_cache_enabled.then(|| GlyphCacheKey {
+                let cache_key = bitmap_cache_enabled.then(|| GlyphCacheKey {
                     font_id: font_info.id,
                     font_index: font_info.index,
                     glyph_id: glyph.id,
@@ -707,28 +712,20 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                     continue;
                 }
 
-                // Cache miss — wrap the decoded pixmap for rendering.
-                let glyph_type = create_bitmap_glyph(pixmap);
-
-                let prepared_glyph = PreparedGlyph {
-                    glyph_type,
+                // Cache miss. Bitmaps are filled, whatever the style of the run.
+                if let Err(reason) = fill_bitmap_glyph(
+                    renderer,
+                    create_bitmap_glyph(pixmap),
                     outline_transform,
-                    relative_paint_transform: Affine::IDENTITY,
                     cache_key,
-                };
-                match style {
-                    Style::Fill => fill_glyph(
-                        renderer,
-                        prepared_glyph,
-                        &mut self.atlas_cacher,
-                        &mut outline_cache_session,
-                    ),
-                    Style::Stroke => stroke_glyph(
-                        renderer,
-                        prepared_glyph,
-                        &mut self.atlas_cacher,
-                        &mut outline_cache_session,
-                    ),
+                    &mut self.atlas_cacher,
+                ) {
+                    first_skipped.get_or_insert(SkippedGlyph {
+                        index,
+                        glyph,
+                        reason,
+                    });
+                    skipped_count += 1;
                 }
                 continue;
             }
@@ -1337,9 +1334,9 @@ fn calculate_outline_transform(
 
 /// Create bitmap glyph data.
 ///
-/// This wraps the pixmap in a `GlyphType::Bitmap` with its display area,
-/// without any positioning information.
-fn create_bitmap_glyph(pixmap: Pixmap) -> GlyphType<'static> {
+/// This wraps the pixmap with its display area, without any positioning
+/// information.
+fn create_bitmap_glyph(pixmap: Pixmap) -> GlyphBitmap {
     // Scale factor already accounts for ppem, so we can just draw in the size of the
     // actual image
     let area = Rect::new(
@@ -1349,10 +1346,10 @@ fn create_bitmap_glyph(pixmap: Pixmap) -> GlyphType<'static> {
         f64::from(pixmap.height()),
     );
 
-    GlyphType::Bitmap(GlyphBitmap {
+    GlyphBitmap {
         pixmap: Arc::new(pixmap),
         area,
-    })
+    }
 }
 
 /// Calculate transform for bitmap glyphs.
@@ -2368,7 +2365,9 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct NoopRenderer;
+    struct NoopRenderer {
+        declines_pixmaps: bool,
+    }
 
     static BLACK_PAINT: PaintType = PaintType::Solid(BLACK);
 
@@ -2382,7 +2381,7 @@ mod tests {
     impl Default for TestResources {
         fn default() -> Self {
             Self {
-                renderer: NoopRenderer,
+                renderer: NoopRenderer::default(),
                 prep_cache: GlyphPrepCache::default(),
                 glyph_atlas: GlyphAtlas::default(),
                 image_cache: ImageCache::new_with_config(AtlasConfig {
@@ -2440,6 +2439,10 @@ mod tests {
             &BLACK_PAINT
         }
 
+        fn uncached_bitmap_image_source(&self, pixmap: Arc<Pixmap>) -> Option<ImageSource> {
+            (!self.declines_pixmaps).then_some(ImageSource::Pixmap(pixmap))
+        }
+
         fn atlas_image_source(&self, atlas_slot: &AtlasSlot) -> ImageSource {
             ImageSource::Atlas(ImageId::new(atlas_slot.page_index))
         }
@@ -2481,6 +2484,17 @@ mod tests {
         style: Style,
         resources: &mut TestResources,
     ) {
+        let result = try_draw_test_glyph(font, glyph, atlas_cache_enabled, style, resources);
+        assert_eq!(result, Ok(()));
+    }
+
+    fn try_draw_test_glyph(
+        font: &FontData,
+        glyph: Glyph,
+        atlas_cache_enabled: bool,
+        style: Style,
+        resources: &mut TestResources,
+    ) -> Result<(), GlyphRenderError> {
         let atlas_cacher = if atlas_cache_enabled {
             AtlasCacher::Enabled(&mut resources.glyph_atlas, &mut resources.image_cache)
         } else {
@@ -2504,11 +2518,10 @@ mod tests {
             atlas_cacher,
         );
 
-        let result = match style {
+        match style {
             Style::Fill => run.fill_glyphs(&mut resources.renderer),
             Style::Stroke => run.stroke_glyphs(&mut resources.renderer),
-        };
-        assert_eq!(result, Ok(()));
+        }
     }
 
     fn ensure_cache(kind: TestGlyphKind, style: Style) {
@@ -2606,6 +2619,50 @@ mod tests {
     #[test]
     fn bitmap_glyph_is_not_cached_when_atlas_cache_is_disabled() {
         ensure_no_cache(TestGlyphKind::Bitmap, Style::Fill, false);
+    }
+
+    #[cfg(feature = "png")]
+    #[test]
+    fn bitmap_glyph_outside_atlas_is_skipped_when_renderer_declines_pixmaps() {
+        let font = test_font(TestGlyphKind::Bitmap);
+        let glyph = test_glyph(&font, TestGlyphKind::Bitmap);
+        let skipped = Err(GlyphRenderError {
+            first_skipped: SkippedGlyph {
+                index: 0,
+                glyph,
+                reason: GlyphSkipReason::UncachedBitmapUnsupported,
+            },
+            skipped_count: 1,
+        });
+        // The strike is 136x128 pixels, too large for this atlas.
+        let small_atlas = || {
+            ImageCache::new_with_config(AtlasConfig {
+                atlas_size: (64, 64),
+                ..AtlasConfig::default()
+            })
+        };
+
+        for (atlas_cache_enabled, style, image_cache) in [
+            (false, Style::Fill, None),
+            (false, Style::Stroke, None),
+            (true, Style::Fill, Some(small_atlas())),
+        ] {
+            let mut resources = TestResources::default();
+            if let Some(image_cache) = image_cache {
+                resources.image_cache = image_cache;
+            }
+
+            resources.renderer.declines_pixmaps = true;
+            let result =
+                try_draw_test_glyph(&font, glyph, atlas_cache_enabled, style, &mut resources);
+            assert_eq!(result, skipped);
+            assert_eq!(resources.glyph_atlas.len(), 0);
+
+            resources.renderer.declines_pixmaps = false;
+            let result =
+                try_draw_test_glyph(&font, glyph, atlas_cache_enabled, style, &mut resources);
+            assert_eq!(result, Ok(()));
+        }
     }
 
     #[test]

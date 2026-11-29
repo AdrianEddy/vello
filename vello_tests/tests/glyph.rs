@@ -899,6 +899,62 @@ fn glyphs_bitmap_noto(ctx: &mut impl Renderer, enable_caching: bool) {
         .unwrap();
 }
 
+#[vello_test(width = 300, height = 190, cpu_u8_tolerance = 1)]
+fn glyphs_bitmap_noto_transformed(ctx: &mut impl Renderer) {
+    let (font, glyphs) = layout_glyphs_noto_cbtf("✅", 40.0);
+    for transform in [
+        Affine::translate((185.0, 45.0)) * Affine::rotate(0.3),
+        Affine::translate((240.0, 45.0)) * Affine::skew(-0.35, 0.0),
+        Affine::translate((250.0, 150.0)) * Affine::scale_non_uniform(-1.0, 1.0),
+    ] {
+        ctx.set_transform(transform);
+        ctx.glyph_run(&font)
+            .font_size(40.0)
+            .atlas_cache(true)
+            .fill_glyphs(glyphs.iter().copied())
+            .unwrap();
+    }
+
+    let (font, glyphs) = layout_glyphs_noto_cbtf("✅", 150.0);
+    ctx.set_transform(Affine::translate((0.0, 150.0)));
+    ctx.glyph_run(&font)
+        .font_size(150.0)
+        .atlas_cache(true)
+        .fill_glyphs(glyphs.into_iter())
+        .unwrap();
+}
+
+// Vello GPU can draw color bitmap glyphs only from the glyph atlas.
+#[vello_test(width = 100, height = 50, gpu_only)]
+fn glyphs_bitmap_skipped_without_atlas(ctx: &mut impl Renderer) {
+    let (font, glyphs) = layout_glyphs_noto_cbtf("✅✅", 40.0);
+
+    ctx.set_transform(Affine::translate((5.0, 40.0)));
+    let error = ctx
+        .glyph_run(&font)
+        .font_size(40.0)
+        .atlas_cache(false)
+        .fill_glyphs(glyphs.iter().copied())
+        .unwrap_err();
+    assert_eq!(
+        error.first_skipped.reason,
+        glifo::GlyphSkipReason::UncachedBitmapUnsupported,
+        "a bitmap glyph outside the atlas should be reported as such"
+    );
+    assert_eq!(error.first_skipped.index, 0, "the first glyph is reported");
+    assert_eq!(
+        error.skipped_count, 2,
+        "the run goes on after a skipped glyph"
+    );
+
+    ctx.set_transform(Affine::translate((55.0, 40.0)));
+    ctx.glyph_run(&font)
+        .font_size(40.0)
+        .atlas_cache(true)
+        .fill_glyphs(glyphs.into_iter().take(1))
+        .unwrap();
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DrawMode {
     Fill,
