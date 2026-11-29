@@ -42,6 +42,7 @@ This release has an [MSRV][] of 1.89.
 - `ClearSettings::Rects` uses the unquantized premultiplied color, as `ClearSettings::Viewport` does, instead of an 8-bit approximation. ([#2154][] by [@AdrianEddy][])
 - Content past the right or bottom edge of a scene is no longer drawn up to the next tile boundary when that edge lies inside the target. ([#2153][] by [@AdrianEddy][])
 - Draws after the first 2^24 - 1 opaque draws of a render being drawn out of order or not at all. ([#2152][] by [@AdrianEddy][])
+- Edge pixels of anti-aliased rectangles differing from `vello_cpu`, and from the same rectangles under a clip path, by up to two levels. Corner pixels can still differ by one level. ([#1784][] by [@AdrianEddy][])
 
 ## [0.5.0][] - 2026-12-07
 
