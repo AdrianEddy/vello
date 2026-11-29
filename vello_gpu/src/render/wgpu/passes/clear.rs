@@ -48,7 +48,7 @@ impl ClearPipelines {
                 0 => Uint32x2,
                 1 => Uint32x2,
                 2 => Uint32x2,
-                3 => Uint32,
+                3 => Float32x4,
             ],
         };
         let create_clear_pipeline = |label, format| {
@@ -158,6 +158,21 @@ impl RendererContext<'_> {
             color,
             rects.iter().copied(),
             &mut self.scratch_buffers.clear_instances,
+        let bounds = RectU16::new(0, 0, target_size[0], target_size[1]);
+        let target_size = target_size.map(u32::from);
+        let color = color.premultiply().components;
+        self.scratch_buffers.clear_instances.clear();
+        self.scratch_buffers.clear_instances.extend(
+            rects
+                .iter()
+                .map(|rect| rect.intersect(bounds))
+                .filter(|rect| !rect.is_empty())
+                .map(|rect| GpuClearInstance {
+                    origin: [u32::from(rect.x0), u32::from(rect.y0)],
+                    size: [u32::from(rect.width()), u32::from(rect.height())],
+                    target_size,
+                    color,
+                }),
         );
     }
 }
