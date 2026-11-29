@@ -56,6 +56,10 @@ This release has an [MSRV][] of 1.89.
 - Draws after the first 2^24 - 1 opaque draws of a render being drawn out of order or not at all. (by [@AdrianEddy][])
 - Drawing pixel-aligned rectangles is cheaper. ([#1784][] by [@AdrianEddy][])
 
+### Fixed
+
+- Edge pixels of anti-aliased rectangles differing from `vello_cpu`, and from the same rectangles under a clip path, by up to two levels. Corner pixels can still differ by one level. ([#1784][] by [@AdrianEddy][])
+
 ## [0.4.0][] - 2026-11-11
 
 This release has an [MSRV][] of 1.89.
