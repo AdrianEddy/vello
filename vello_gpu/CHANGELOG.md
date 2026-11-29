@@ -36,6 +36,7 @@ This release has an [MSRV][] of 1.89.
 - The wgpu renderer no longer clears glyphs evicted by a render before that render's commands run. (by [@AdrianEddy][])
 - `ClearSettings::Rects` uses the unquantized premultiplied color, as `ClearSettings::Viewport` does, instead of an 8-bit approximation. (by [@AdrianEddy][])
 - A blend layer whose clip covers none of the visible part of its clip's bounding box no longer panics the wgpu backend. (by [@AdrianEddy][])
+- Content past the right or bottom edge of a scene is no longer drawn up to the next tile boundary when that edge lies inside the target. (by [@AdrianEddy][])
 
 ## [0.4.0][] - 2026-11-11
 
