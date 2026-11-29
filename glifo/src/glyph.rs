@@ -44,6 +44,7 @@ use skrifa::{FontRef, OutlineGlyphCollection};
 use skrifa::{GlyphId, MetadataProvider};
 use smallvec::SmallVec;
 use vello_common::paint::PaintType;
+use vello_common::strip_generator::CoverageTransfer;
 
 /// Positioned glyph.
 #[derive(Copy, Clone, Default, Debug, PartialEq)]
@@ -227,6 +228,8 @@ pub(crate) struct GlyphOutline {
     pub(crate) bbox: Rect,
     /// Scale from the cached outline size to the requested draw size.
     pub(crate) scale: f64,
+    /// Coverage transfer applied when the outline is filled directly.
+    pub(crate) coverage_transfer: CoverageTransfer,
 }
 
 /// A glyph defined by a bitmap.
@@ -473,6 +476,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
             run_size,
             font_info,
             font_embolden,
+            coverage_transfer,
             normalized_coords,
             hinting_instance,
             ..
@@ -545,6 +549,22 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                     font_embolden,
                     normalized_coords,
                 )
+                let fractional_x = outline_transform.translation().x.fract() as f32;
+                GlyphCacheKey {
+                    coverage_transfer,
+                    ..GlyphCacheKey::new(
+                        font_info.id,
+                        font_info.index,
+                        glyph.id,
+                        draw_props.font_size,
+                        hinted,
+                        fractional_x,
+                        BLACK,
+                        BLACK_PACKED,
+                        font_embolden,
+                        normalized_coords,
+                    )
+                }
             });
             if let Some(ref key) = outline_cache_key
                 && let Some(cached_slot) = self.atlas_cacher.get(key)
@@ -589,6 +609,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                     embolden_join_bits: join_bits(Join::Miter),
                     embolden_miter_limit_bits: 4.0_f32.to_bits(),
                     embolden_tolerance_bits: 0.1_f32.to_bits(),
+                    coverage_transfer: CoverageTransfer::IDENTITY,
                     var_coords: SmallVec::from_slice(normalized_coords),
                 });
 
@@ -699,6 +720,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                     embolden_join_bits: join_bits(Join::Miter),
                     embolden_miter_limit_bits: 4.0_f32.to_bits(),
                     embolden_tolerance_bits: 0.1_f32.to_bits(),
+                    coverage_transfer: CoverageTransfer::IDENTITY,
                     var_coords: SmallVec::new(),
                 });
 
@@ -757,6 +779,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                 scale_props.cache_size,
                 scale_props.draw_scale,
                 font_embolden,
+                coverage_transfer,
                 &outline,
                 hinting_instance,
                 normalized_coords,
@@ -995,6 +1018,7 @@ impl<'a, B> GlyphRunBuilder<'a, B> {
                 font,
                 font_size: 16.0,
                 font_embolden: FontEmbolden::default(),
+                coverage_transfer: CoverageTransfer::IDENTITY,
                 transform,
                 scene_paint_transform: transform * paint_transform,
                 glyph_transform: None,
@@ -1014,6 +1038,16 @@ impl<'a, B> GlyphRunBuilder<'a, B> {
     /// Set synthetic embolden settings.
     pub fn font_embolden(mut self, embolden: FontEmbolden) -> Self {
         self.run.font_embolden = embolden;
+        self
+    }
+
+    /// Set the coverage transfer applied to filled outline glyphs.
+    ///
+    /// Bitmap and COLR glyphs, stroked glyphs and decorations are drawn without it. Each distinct
+    /// transfer is rasterized and cached separately, so derive a transfer that depends on the text
+    /// color from a few quantized steps. Defaults to [`CoverageTransfer::IDENTITY`].
+    pub fn coverage_transfer(mut self, transfer: CoverageTransfer) -> Self {
+        self.run.coverage_transfer = transfer;
         self
     }
 
@@ -1240,6 +1274,7 @@ fn create_outline_glyph<'a>(
     size: f32,
     scale: f64,
     embolden: FontEmbolden,
+    coverage_transfer: CoverageTransfer,
     outline_glyph: &skrifa::outline::OutlineGlyph<'a>,
     hinting_instance: Option<&HintingInstance>,
     normalized_coords: &[skrifa::instance::NormalizedCoord],
@@ -1258,6 +1293,7 @@ fn create_outline_glyph<'a>(
         path: Arc::clone(cached.path),
         bbox: cached.bbox,
         scale,
+        coverage_transfer,
     })
 }
 
@@ -1596,6 +1632,8 @@ pub struct GlyphRun<'a> {
     font_size: f32,
     /// Synthetic embolden settings.
     font_embolden: FontEmbolden,
+    /// Coverage transfer for filled outline glyphs.
+    coverage_transfer: CoverageTransfer,
     /// Global transform.
     transform: Affine,
     /// Paint transform for the glyph run in scene space.
@@ -1624,6 +1662,8 @@ struct PreparedGlyphRun<'a> {
     run_size: f32,
     /// Synthetic embolden settings.
     font_embolden: FontEmbolden,
+    /// Coverage transfer for filled outline glyphs.
+    coverage_transfer: CoverageTransfer,
     /// The original per-glyph transform supplied by the caller.
     glyph_transform: Option<Affine>,
     // Continuing the above comment, the problem is that we also need to precalculate data
@@ -1694,6 +1734,7 @@ impl Debug for PreparedGlyphRun<'_> {
             .field("font_info", &self.font_info)
             .field("run_size", &self.run_size)
             .field("font_embolden", &self.font_embolden)
+            .field("coverage_transfer", &self.coverage_transfer)
             .field("glyph_transform", &self.glyph_transform)
             .field("transforms", &self.draw_props)
             .field("normalized_coords", &self.normalized_coords)
@@ -1797,6 +1838,7 @@ fn prepare_glyph_run<'a>(run: GlyphRun<'a>, hint_cache: &'a mut HintCache) -> Pr
         font_info,
         run_size: run.font_size,
         font_embolden: run.font_embolden,
+        coverage_transfer: run.coverage_transfer,
         glyph_transform: run.glyph_transform,
         draw_props: DrawProps {
             positioning_transform: run
@@ -2345,6 +2387,7 @@ mod tests {
     use crate::peniko::BlendMode;
     use crate::peniko::Blob;
     use crate::peniko::color::{AlphaColor, Srgb};
+    use crate::renderer::replay_atlas_commands;
     use alloc::sync::Arc;
     use vello_common::paint::{Image, ImageId, ImageSource, PaintType, Tint};
 
@@ -2366,15 +2409,19 @@ mod tests {
         Bitmap,
     }
 
+    /// A renderer that records the coverage transfer of each path it fills and counts strokes.
     #[derive(Default)]
     struct NoopRenderer {
         declines_pixmaps: bool,
+    struct RecordingRenderer {
+        fills: Vec<CoverageTransfer>,
+        strokes: usize,
     }
 
     static BLACK_PAINT: PaintType = PaintType::Solid(BLACK);
 
     struct TestResources {
-        renderer: NoopRenderer,
+        renderer: RecordingRenderer,
         prep_cache: GlyphPrepCache,
         glyph_atlas: GlyphAtlas,
         image_cache: ImageCache,
@@ -2382,26 +2429,48 @@ mod tests {
 
     impl Default for TestResources {
         fn default() -> Self {
+            Self::with_atlas_size(512)
+        }
+    }
+
+    impl TestResources {
+        fn with_atlas_size(size: u16) -> Self {
             Self {
                 renderer: NoopRenderer::default(),
+                renderer: RecordingRenderer::default(),
                 prep_cache: GlyphPrepCache::default(),
                 glyph_atlas: GlyphAtlas::default(),
                 image_cache: ImageCache::new_with_config(AtlasConfig {
-                    atlas_size: (512, 512),
+                    atlas_size: (size, size),
                     ..AtlasConfig::default()
                 }),
             }
         }
+
+        /// Replay the pending atlas commands and return the coverage transfers of the paths they
+        /// fill.
+        fn atlas_fills(&mut self) -> Vec<CoverageTransfer> {
+            let mut sink = RecordingRenderer::default();
+            self.glyph_atlas
+                .replay_pending_atlas_commands(|recorder| {
+                    replay_atlas_commands(&mut recorder.commands, &mut sink);
+                    Ok::<(), core::convert::Infallible>(())
+                })
+                .unwrap();
+            sink.fills
+        }
     }
 
-    impl DrawSink for NoopRenderer {
+    impl DrawSink for RecordingRenderer {
         fn set_transform(&mut self, _t: Affine) {}
 
         fn set_paint(&mut self, _paint: AtlasPaint) {}
 
         fn set_paint_transform(&mut self, _t: Affine) {}
 
-        fn fill_path(&mut self, _path: &BezPath) {}
+        fn fill_path(&mut self, _path: &BezPath, coverage_transfer: CoverageTransfer) {
+            self.fills.push(coverage_transfer);
+        }
 
         fn fill_rect(&mut self, _rect: &Rect) {}
 
@@ -2420,14 +2489,16 @@ mod tests {
         }
     }
 
-    impl GlyphRenderer for NoopRenderer {
+    impl GlyphRenderer for RecordingRenderer {
         type SavedState = ();
 
         fn save_state(&mut self) -> Self::SavedState {}
 
         fn restore_state(&mut self, _state: Self::SavedState) {}
 
-        fn stroke_path(&mut self, _path: &BezPath) {}
+        fn stroke_path(&mut self, _path: &BezPath) {
+            self.strokes += 1;
+        }
 
         fn set_paint_image(&mut self, _image: Image) {}
 
@@ -2497,6 +2568,24 @@ mod tests {
         style: Style,
         resources: &mut TestResources,
     ) -> Result<(), GlyphRenderError> {
+        draw_test_glyph_with_transfer(
+            font,
+            glyph,
+            atlas_cache_enabled,
+            style,
+            CoverageTransfer::IDENTITY,
+            resources,
+        );
+    }
+
+    fn draw_test_glyph_with_transfer(
+        font: &FontData,
+        glyph: Glyph,
+        atlas_cache_enabled: bool,
+        style: Style,
+        coverage_transfer: CoverageTransfer,
+        resources: &mut TestResources,
+    ) {
         let atlas_cacher = if atlas_cache_enabled {
             AtlasCacher::Enabled(&mut resources.glyph_atlas, &mut resources.image_cache)
         } else {
@@ -2508,6 +2597,7 @@ mod tests {
             font: font.clone(),
             font_size: 20.0,
             font_embolden: FontEmbolden::default(),
+            coverage_transfer,
             transform,
             scene_paint_transform: transform,
             glyph_transform: None,
@@ -2680,6 +2770,7 @@ mod tests {
             font,
             font_size: 20.0,
             font_embolden: FontEmbolden::default(),
+            coverage_transfer: CoverageTransfer::IDENTITY,
             transform: Affine::IDENTITY,
             scene_paint_transform: Affine::IDENTITY,
             glyph_transform: None,
@@ -2815,5 +2906,103 @@ mod tests {
         let mut cache = HintCache::with_config(HintCacheConfig { max_instances: 0 });
         assert_eq!(cache.config().max_instances, 1);
         assert_eq!(cache.get(&key(12.0)).unwrap().size(), Size::new(12.0));
+    }
+
+    #[test]
+    fn coverage_transfers_are_cached_separately() {
+        let font = test_font(TestGlyphKind::Outline);
+        let glyph = test_glyph(&font, TestGlyphKind::Outline);
+        let a = CoverageTransfer::new(0.5, 0.0);
+        let b = CoverageTransfer::new(0.0, 0.5);
+        let mut resources = TestResources::default();
+
+        for (transfer, entries, hits) in [
+            (CoverageTransfer::IDENTITY, 1, 0),
+            (a, 2, 0),
+            (b, 3, 0),
+            (a, 3, 1),
+        ] {
+            draw_test_glyph_with_transfer(
+                &font,
+                glyph,
+                true,
+                Style::Fill,
+                transfer,
+                &mut resources,
+            );
+            assert_eq!(resources.glyph_atlas.len(), entries);
+            assert_eq!(resources.glyph_atlas.cache_hits(), hits);
+        }
+        assert!(resources.renderer.fills.is_empty());
+        assert_eq!(resources.atlas_fills(), [CoverageTransfer::IDENTITY, a, b]);
+    }
+
+    #[test]
+    fn outline_glyph_drawn_directly_gets_coverage_transfer() {
+        let font = test_font(TestGlyphKind::Outline);
+        let glyph = test_glyph(&font, TestGlyphKind::Outline);
+        let transfer = CoverageTransfer::new(0.5, 0.25);
+
+        // Without the atlas, and with an atlas too small for the glyph.
+        for (atlas_cache_enabled, mut resources) in [
+            (false, TestResources::default()),
+            (true, TestResources::with_atlas_size(4)),
+        ] {
+            draw_test_glyph_with_transfer(
+                &font,
+                glyph,
+                atlas_cache_enabled,
+                Style::Fill,
+                transfer,
+                &mut resources,
+            );
+            assert_eq!(resources.glyph_atlas.len(), 0);
+            assert_eq!(resources.renderer.fills, [transfer]);
+        }
+    }
+
+    #[test]
+    fn stroked_outline_glyph_ignores_coverage_transfer() {
+        let font = test_font(TestGlyphKind::Outline);
+        let glyph = test_glyph(&font, TestGlyphKind::Outline);
+        let mut resources = TestResources::default();
+
+        draw_test_glyph_with_transfer(
+            &font,
+            glyph,
+            true,
+            Style::Stroke,
+            CoverageTransfer::new(0.5, 0.25),
+            &mut resources,
+        );
+
+        assert_eq!(resources.renderer.strokes, 1);
+        assert!(resources.renderer.fills.is_empty());
+    }
+
+    fn assert_coverage_transfer_ignored(kind: TestGlyphKind) {
+        let font = test_font(kind);
+        let glyph = test_glyph(&font, kind);
+        let mut resources = TestResources::default();
+
+        let transfer = CoverageTransfer::new(0.5, 0.25);
+        draw_test_glyph_with_transfer(&font, glyph, true, Style::Fill, transfer, &mut resources);
+        draw_test_glyph(&font, glyph, true, Style::Fill, &mut resources);
+
+        assert_eq!(resources.glyph_atlas.len(), 1);
+        assert_eq!(resources.glyph_atlas.cache_hits(), 1);
+        assert!(resources.renderer.fills.is_empty());
+        assert!(resources.atlas_fills().is_empty());
+    }
+
+    #[test]
+    fn colr_glyph_ignores_coverage_transfer() {
+        assert_coverage_transfer_ignored(TestGlyphKind::Colr);
+    }
+
+    #[cfg(feature = "png")]
+    #[test]
+    fn bitmap_glyph_ignores_coverage_transfer() {
+        assert_coverage_transfer_ignored(TestGlyphKind::Bitmap);
     }
 }

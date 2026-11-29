@@ -20,6 +20,7 @@ This release has an [MSRV][] of 1.89.
 - `RenderSettings::with_hint_cache_config` and a re-export of `HintCacheConfig`, which set how many glyph hinting instances the renderer's resources cache. The setting is kept across `reset_and_shrink`. (by [@grebmeg][])
 - `WebGlRenderOptions::flip_y`, which can be disabled so that `readPixels` returns rows top-down. (by [@LaurenzV][])
 - Support for `FilterPrimitive::ColorMatrix`, behind the `filter_color_matrix` feature (enabled by default through `all_shader_features`). ([#1765][] by [@AdrianEddy][], [@waywardmonkeys][])
+- Support for coverage transfers on filled outline glyphs via `GlyphRunBuilder::coverage_transfer` and `glifo::CoverageTransfer`. (by [@AdrianEddy][])
 
 ### Changed
 

@@ -21,6 +21,11 @@ This release has an [MSRV][] of 1.89.
 
 - Bitmap glyphs are cached in the glyph atlas whatever the run's transform and font size, as their atlas entry holds the strike's pixels. `GlyphCacheConfig::max_cached_font_size` no longer applies to them. (by [@AdrianEddy][])
 - Breaking change: `GlyphSkipReason` has a new variant, `UncachedBitmapUnsupported`, for those glyphs. (by [@AdrianEddy][])
+- `GlyphRunBuilder::coverage_transfer`, which maps the coverage of filled outline glyphs through a `CoverageTransfer` (re-exported from `vello_common`). Each distinct transfer is cached separately. (by [@AdrianEddy][])
+
+### Changed
+
+- Breaking change: `DrawSink::fill_path` and `AtlasCommand::FillPath` take a `CoverageTransfer`, and `GlyphCacheKey` has a `coverage_transfer` field. (by [@AdrianEddy][])
 
 ### Removed
 
