@@ -46,6 +46,10 @@ This release has an [MSRV][] of 1.89.
 
 - A blend layer whose clip covers none of the visible part of its clip's bounding box no longer panics the wgpu backend. (by [@AdrianEddy][])
 
+### Fixed
+
+- Content past the right or bottom edge of a scene is no longer drawn up to the next tile boundary when that edge lies inside the target. (by [@AdrianEddy][])
+
 ## [0.4.0][] - 2026-11-11
 
 This release has an [MSRV][] of 1.89.
