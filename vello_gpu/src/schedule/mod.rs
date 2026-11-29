@@ -665,14 +665,11 @@ impl<'a, 'p> Scheduler<'a, 'p> {
             u32::try_from(start).unwrap()..u32::try_from(end).unwrap()
         });
 
-        // TODO: We could add an optimization here that early exits early if clip strips
-        // is empty.
-
-        // If the affected area would be empty, nothing to do, so just release the child and
-        // we are done.
+        // If the affected area would be empty or the clip covers none of it, nothing to do, so
+        // just release the child and we are done.
         // TODO: As mentioned elsewhere, we should change the recording so that such layers aren't
         // produced in the first place.
-        if blend_bbox.is_empty() {
+        if blend_bbox.is_empty() || clip_strips.as_ref().is_some_and(|strips| strips.is_empty()) {
             // This one needs a bit of special-casing compared to the other ones.
             let round =
                 // Before deallocating, we need to make sure the child has been rendered
