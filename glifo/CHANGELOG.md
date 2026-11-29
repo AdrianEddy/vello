@@ -23,6 +23,7 @@ This release has an [MSRV][] of 1.89.
 ### Fixed
 
 - Glyphs landing a pixel apart when the scene is moved by a whole number of pixels, such as when part of a frame is redrawn into a smaller target or text is scrolled at a fractional scale. ([#1785][] by [@AdrianEddy][])
+- Rotated, skewed and stretched text drawn upright or at the wrong size, and color glyphs drawn cropped, when the glyph atlas held the same glyphs from a differently transformed run. (by [@AdrianEddy][])
 
 ## [0.5.0][] - 2026-11-11
 
