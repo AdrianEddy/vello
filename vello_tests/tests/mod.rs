@@ -51,6 +51,7 @@ mod mask;
 mod mix;
 mod offset;
 mod opacity;
+mod region;
 use vello_tests::renderer;
 mod scenes;
 mod shrink;
