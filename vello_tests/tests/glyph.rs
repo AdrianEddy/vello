@@ -24,6 +24,7 @@ use vello_common::peniko::{
 };
 use vello_common::pixmap::{PixelMetadata, Pixmap};
 use vello_dev_macros::vello_test;
+use vello_gpu::AtlasConfig;
 
 fn render_transform_composition_rows(
     ctx: &mut impl Renderer,
@@ -1333,4 +1334,82 @@ fn glyphs_cached_until_evicted(ctx: &mut impl Renderer) {
     for _ in 1..first_evicting_render() {
         ctx.render();
     }
+}
+
+fn fill_cached_glyphs(
+    ctx: &mut impl Renderer,
+    font: &FontData,
+    font_size: f32,
+    glyphs: impl Iterator<Item = Glyph> + Clone,
+) {
+    ctx.glyph_run(font)
+        .font_size(font_size)
+        .atlas_cache(true)
+        .fill_glyphs(glyphs)
+        .unwrap();
+}
+
+/// Glyphs cached into the atlas space of glyphs evicted by the previous render.
+#[vello_test(width = 300, height = 70)]
+fn glyphs_cached_into_evicted_space(ctx: &mut impl Renderer) {
+    let font_size = 50.0;
+    let (font, evicted) = layout_glyphs_roboto("Hello, world!", font_size);
+    let (_, replacements) = layout_glyphs_roboto("Quick vibes", font_size);
+
+    ctx.set_transform(Affine::translate((0., f64::from(font_size))));
+    ctx.set_paint(REBECCA_PURPLE);
+    fill_cached_glyphs(ctx, &font, font_size, evicted.into_iter());
+    ctx.flush();
+    for _ in 0..first_evicting_render() {
+        ctx.render();
+    }
+
+    ctx.reset();
+    ctx.set_transform(Affine::translate((0., f64::from(font_size))));
+    ctx.set_paint(REBECCA_PURPLE);
+    fill_cached_glyphs(ctx, &font, font_size, replacements.into_iter());
+    ctx.flush();
+    // This render writes the replacements into the atlas; the snapshot's render checks that they
+    // are still there.
+    ctx.render();
+}
+
+/// Like `glyphs_cached_into_evicted_space`, with the glyphs spread over several small atlas pages
+/// and the evicted ones interleaved with glyphs that stay cached.
+///
+/// One f32 pixel may differ by a step: the replacements take the freed slots in the order the eviction
+/// freed them, which is the glyph cache's hash order and changes with the font's blob id.
+#[vello_test(width = 300, height = 100, cpu_diff_pixels = 1)]
+fn glyphs_cached_into_evicted_space_on_several_pages(ctx: &mut impl Renderer) {
+    ctx.set_glyph_atlas_config(AtlasConfig {
+        atlas_size: (128, 64),
+        ..AtlasConfig::default()
+    });
+    let font_size = 36.0;
+    let (font, line) = layout_glyphs_roboto("ABCDEFGHIJKLM", font_size);
+    let (_, replacements) = layout_glyphs_roboto("nopqrstuvwxyz", font_size);
+    let kept = || line.iter().copied().step_by(2);
+
+    ctx.set_transform(Affine::translate((4., 40.)));
+    ctx.set_paint(REBECCA_PURPLE);
+    fill_cached_glyphs(ctx, &font, font_size, line.iter().copied());
+    ctx.flush();
+    ctx.render();
+    for _ in 1..first_evicting_render() {
+        ctx.reset();
+        ctx.set_transform(Affine::translate((4., 40.)));
+        ctx.set_paint(REBECCA_PURPLE);
+        fill_cached_glyphs(ctx, &font, font_size, kept());
+        ctx.flush();
+        ctx.render();
+    }
+
+    ctx.reset();
+    ctx.set_paint(REBECCA_PURPLE);
+    ctx.set_transform(Affine::translate((4., 40.)));
+    fill_cached_glyphs(ctx, &font, font_size, kept());
+    ctx.set_transform(Affine::translate((4., 85.)));
+    fill_cached_glyphs(ctx, &font, font_size, replacements.into_iter());
+    ctx.flush();
+    ctx.render();
 }
