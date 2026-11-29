@@ -26,6 +26,7 @@ use vello_common::kurbo::{Affine, BezPath, Rect};
 use vello_common::multi_atlas::{AtlasConfig, AtlasId};
 use vello_common::paint::{Image, ImageSource, PaintType};
 use vello_common::peniko;
+use vello_common::strip_generator::CoverageTransfer;
 
 /// Glyph atlas cache for the GPU renderer.
 #[derive(Debug)]
@@ -166,8 +167,8 @@ impl DrawSink for Scene {
     }
 
     #[inline]
-    fn fill_path(&mut self, path: &BezPath) {
-        Self::fill_path(self, path);
+    fn fill_path(&mut self, path: &BezPath, coverage_transfer: CoverageTransfer) {
+        Self::fill_path_with_transfer(self, path, coverage_transfer);
     }
 
     #[inline]

@@ -15,10 +15,12 @@ This release has an [MSRV][] of 1.89.
 ### Added
 
 - `BitmapGlyphProvider`, set with `GlyphRunBuilder::bitmap_provider`, which supplies the decoded images of PNG bitmap glyphs. Hosts can use it to draw such glyphs without the `png` feature, for example with a platform image decoder, or to reuse images they have already decoded. Glifo asks it before decoding a PNG itself, and it can answer with `BitmapGlyphImage::Pending` to have the glyph drawn again once the image is ready.
+- `GlyphRunBuilder::coverage_transfer`, which maps the coverage of filled outline glyphs through a `CoverageTransfer` (re-exported from `vello_common`). Each distinct transfer is cached separately. (by [@AdrianEddy][])
 
 ### Changed
 
 - Breaking change: `GlyphSkipReason` is now `#[non_exhaustive]`, and has a `BitmapPending` variant for PNG bitmap glyphs whose image the `BitmapGlyphProvider` is still preparing.
+- Breaking change: `DrawSink::fill_path` and `AtlasCommand::FillPath` take a `CoverageTransfer`, and `GlyphCacheKey` has a `coverage_transfer` field. (by [@AdrianEddy][])
 
 ### Fixed
 
@@ -109,6 +111,7 @@ The first release of Glifo!
 
 Glifo moved to the Vello repo in [#1539][] and was prepared for release by [@conor-93][], [@grebmeg][], [@jrmoulton][], [@LaurenzV][], [@nicoburns][], [@oscargus][], [@taj-p][], and [@xStrom][].
 
+[@AdrianEddy]: https://github.com/AdrianEddy
 [@conor-93]: https://github.com/conor-93
 [@grebmeg]: https://github.com/grebmeg
 [@jrmoulton]: https://github.com/jrmoulton

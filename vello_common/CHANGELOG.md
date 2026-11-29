@@ -12,10 +12,15 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 This release has an [MSRV][] of 1.89.
 
+### Added
+
+- `CoverageTransfer`, a curve that `StripGenerator::generate_filled_path` applies to a path's coverage before clipping it. (by [@AdrianEddy][])
+
 ### Changed
 
 - `Pixmap::from_parts` no longer panics when the capacity of `data` is not a multiple of 4. ([#2133][] by [@LaurenzV][])
 - Breaking change: `ClipState::push_root_viewport` takes the source padding of the filter layer instead of its source shift, and replaces the active clip with its bounds expanded by that padding. `ViewportState::push_root_viewport` and `ViewportState::pop_root_viewport` are replaced by `ViewportState::push_layer`, which also generates the layer's clip, and `ViewportState::pop_layer`. `ClipState::pop_root_viewport` no longer takes a strip generator. ([#2113][] by [@LaurenzV][])
+- Breaking change: `StripGenerator::generate_filled_path` takes a `CoverageTransfer`; pass `CoverageTransfer::IDENTITY` to keep the previous behavior. (by [@AdrianEddy][])
 
 ## [0.5.0][] - 2026-12-07
 

@@ -32,7 +32,9 @@ use vello_common::record::{CommandRecorder, Drawable, LayerProps};
 use vello_common::render_state::RenderState;
 use vello_common::reset::ResetOptions;
 use vello_common::strip::Strip;
-use vello_common::strip_generator::{GenerationMode, StripGenerator, StripStorage};
+use vello_common::strip_generator::{
+    CoverageTransfer, GenerationMode, StripGenerator, StripStorage,
+};
 use vello_common::transforms::{RootTransforms, Transforms};
 use vello_common::util::{RectExt, into_fast_path_rect, strip_bbox};
 use vello_common::viewport::ViewportState;
@@ -376,6 +378,14 @@ impl Scene {
 
     /// Fill a path with the current paint and fill rule.
     pub fn fill_path(&mut self, path: &BezPath) {
+        self.fill_path_with_transfer(path, CoverageTransfer::IDENTITY);
+    }
+
+    pub(crate) fn fill_path_with_transfer(
+        &mut self,
+        path: &BezPath,
+        coverage_transfer: CoverageTransfer,
+    ) {
         if !self.paint_has_area() {
             return;
         }
@@ -390,6 +400,7 @@ impl Scene {
                 ctx.render_state.fill_rule,
                 paint,
                 ctx.aliasing_threshold,
+                coverage_transfer,
             );
         });
     }
@@ -402,6 +413,7 @@ impl Scene {
         fill_rule: Fill,
         paint: Paint,
         aliasing_threshold: Option<u8>,
+        coverage_transfer: CoverageTransfer,
     ) {
         self.record_generated_path(paint, |strip_generator, strip_storage, clip_path| {
             strip_generator.generate_filled_path(
@@ -409,6 +421,7 @@ impl Scene {
                 fill_rule,
                 transform,
                 aliasing_threshold,
+                coverage_transfer,
                 strip_storage,
                 clip_path.map(|clip| clip.path),
             );
@@ -544,6 +557,7 @@ impl Scene {
                     ctx.render_state.fill_rule,
                     paint,
                     ctx.aliasing_threshold,
+                    CoverageTransfer::IDENTITY,
                 );
             }
         });
@@ -647,6 +661,7 @@ impl Scene {
                     Fill::NonZero,
                     paint,
                     ctx.aliasing_threshold,
+                    CoverageTransfer::IDENTITY,
                 );
             }
         });
@@ -710,6 +725,7 @@ impl Scene {
                 ctx.render_state.fill_rule,
                 paint,
                 ctx.aliasing_threshold,
+                CoverageTransfer::IDENTITY,
             );
         });
     }
