@@ -51,9 +51,9 @@ pub const GLYPH_PADDING: u16 = 1;
 /// Configuration for glyph cache behavior.
 #[derive(Clone, Debug)]
 pub struct GlyphCacheConfig {
-    /// Maximum age (in frames) before an unused entry is evicted.
+    /// Maximum age (in maintenance passes) before an unused entry is evicted.
     pub max_entry_age: u64,
-    /// How often (in frames) to run the eviction pass.
+    /// How often (in maintenance passes) to evict unused entries.
     pub eviction_frequency: u64,
     /// Maximum font size (in ppem) that will be cached. Glyphs rendered at
     /// sizes above this threshold are drawn directly each frame, since very
@@ -72,6 +72,30 @@ impl Default for GlyphCacheConfig {
             max_cached_font_size: 128.0,
         }
     }
+}
+
+/// When a renderer runs glyph cache maintenance.
+///
+/// A maintenance pass ([`GlyphAtlas::maintain`] and [`GlyphPrepCache::maintain`]) ages the caches
+/// by one step. Every [`GlyphCacheConfig::eviction_frequency`] passes, the atlas evicts the glyphs
+/// that no scene has used for more than [`GlyphCacheConfig::max_entry_age`] passes; the outline
+/// cache prunes by its own limits. Encoding a scene that draws a glyph uses it; rendering the
+/// scene does not, so a scene must be rendered before its glyphs age out.
+///
+/// [`GlyphPrepCache::maintain`]: crate::GlyphPrepCache::maintain
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum GlyphMaintenance {
+    /// Run a pass at the end of every render.
+    ///
+    /// A scene that is rendered many times, or after many renders of other scenes, can lose its
+    /// glyphs.
+    #[default]
+    PerRender,
+    /// Run a pass only when the renderer's resources are asked to, usually once per frame.
+    ///
+    /// Nothing is evicted from the glyph atlas or the outline cache if that never happens; the
+    /// hinting cache keeps its own size limit.
+    Explicit,
 }
 
 /// A bitmap glyph pixmap awaiting GPU upload.
