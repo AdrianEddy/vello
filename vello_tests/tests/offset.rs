@@ -203,3 +203,31 @@ fn offset_destructive_filter_layer_outside_target(ctx: &mut impl Renderer) {
     ctx.fill_rect(&Rect::new(5.0, 5.0, 25.0, 25.0));
     ctx.pop_layer();
 }
+
+/// A path and a blur in a 99x99 scene that continue past its right and bottom edges.
+fn fill_past_scene_edges(ctx: &mut impl Renderer) {
+    ctx.set_paint(LIME);
+    ctx.fill_path(&Circle::new((90.0, 50.0), 20.0).to_path(0.1));
+    ctx.push_filter_layer(Filter::from_primitive(FilterPrimitive::gaussian_blur(
+        3.0,
+        EdgeMode::None,
+    )));
+    ctx.set_paint(ROYAL_BLUE);
+    ctx.fill_rect(&Rect::new(20.0, 85.0, 60.0, 105.0));
+    ctx.pop_layer();
+}
+
+/// The scene's right and bottom edges lie inside the target, at a size that is not a multiple of
+/// the tile size, and content continues past them.
+#[vello_test(width = 99, height = 99, skip_multithreaded, gpu_tolerance = 2)]
+fn offset_scene_edges_inside_target(ctx: &mut impl Renderer) {
+    ctx.set_offset((-11, -5));
+    fill_past_scene_edges(ctx);
+}
+
+/// Of the scene, only the part of its last tile column past its right edge lies inside the target.
+#[vello_test(width = 99, height = 99, skip_multithreaded, gpu_tolerance = 2)]
+fn offset_scene_only_tile_band_visible(ctx: &mut impl Renderer) {
+    ctx.set_offset((-99, 0));
+    fill_past_scene_edges(ctx);
+}
