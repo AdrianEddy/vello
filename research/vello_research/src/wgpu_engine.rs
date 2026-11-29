@@ -443,6 +443,7 @@ impl WgpuEngine {
                         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                         format,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                     let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
                         label: None,
@@ -951,6 +952,7 @@ impl BindMap {
                     usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                     format,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
                     label: None,
@@ -1140,6 +1142,7 @@ impl<'a> TransientBindMap<'a> {
                             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                             format,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         });
                         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
                             label: None,

@@ -33,6 +33,7 @@ fn texture_target_rejects_sampling_from_itself() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let (mut renderer, mut resources) = vello_gpu::Renderer::new(
@@ -118,6 +119,7 @@ fn assert_rect_clear_matches_viewport_clear(
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (mut renderer, mut resources) = vello_gpu::Renderer::new(
