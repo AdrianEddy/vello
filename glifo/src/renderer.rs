@@ -23,6 +23,8 @@ use peniko::color::palette::css::BLACK;
 use peniko::color::{AlphaColor, Srgb};
 use peniko::{Extend, ImageQuality, ImageSampler};
 use vello_common::paint::{Image, Tint, TintMode};
+use vello_common::paint::{Image, ImageSource, Tint, TintMode};
+use vello_common::strip_generator::CoverageTransfer;
 
 /// Outcome of a cache-first render attempt.
 ///
@@ -58,6 +60,7 @@ pub(crate) fn fill_glyph(
                     glyph.scale,
                     transform,
                     paint_transform,
+                    glyph.coverage_transfer,
                 );
             }
             GlyphType::Colr(glyph) => {
@@ -100,6 +103,7 @@ pub(crate) fn fill_glyph(
                 glyph.scale,
                 transform,
                 paint_transform,
+                glyph.coverage_transfer,
             );
         }
         GlyphType::Colr(glyph) => {
@@ -214,11 +218,12 @@ fn fill_uncached_outline_glyph(
     scale: f64,
     outline_transform: Affine,
     paint_transform: Affine,
+    coverage_transfer: CoverageTransfer,
 ) {
     let state = renderer.save_state();
     renderer.set_transform(outline_transform.pre_scale(scale));
     renderer.set_paint_transform(paint_transform);
-    renderer.fill_path(path);
+    renderer.fill_path(path, coverage_transfer);
     renderer.restore_state(state);
 }
 
@@ -352,6 +357,7 @@ fn render_outline_to_atlas(
     path: &Arc<BezPath>,
     scale: f64,
     subpixel_offset: f32,
+    coverage_transfer: CoverageTransfer,
     recorder: &mut AtlasCommandRecorder,
     atlas_slot: AtlasSlot,
     raster_metrics: RasterMetrics,
@@ -363,7 +369,7 @@ fn render_outline_to_atlas(
         ));
     recorder.set_transform(outline_transform);
     recorder.set_paint(BLACK.into());
-    recorder.fill_path(path);
+    recorder.fill_path(path, coverage_transfer);
 }
 
 /// Record COLR glyph draw commands into the atlas command recorder.
@@ -419,6 +425,7 @@ fn insert_and_render_outline(
     let raster_metrics = calculate_raster_metrics(&bounds);
 
     let subpixel_offset = subpixel_offset(cache_key.subpixel_x);
+    let coverage_transfer = cache_key.coverage_transfer;
 
     let Some((atlas_slot, recorder)) = glyph_atlas.insert(image_cache, cache_key, raster_metrics)
     else {
@@ -429,6 +436,7 @@ fn insert_and_render_outline(
         &glyph.path,
         glyph.scale,
         subpixel_offset,
+        coverage_transfer,
         recorder,
         atlas_slot,
         raster_metrics,
@@ -641,7 +649,7 @@ pub fn replay_atlas_commands(commands: &mut Vec<AtlasCommand>, target: &mut impl
             AtlasCommand::SetTransform(t) => target.set_transform(t),
             AtlasCommand::SetPaint(p) => target.set_paint(p),
             AtlasCommand::SetPaintTransform(t) => target.set_paint_transform(t),
-            AtlasCommand::FillPath(p) => target.fill_path(&p),
+            AtlasCommand::FillPath(p, t) => target.fill_path(&p, t),
             AtlasCommand::FillRect(r) => target.fill_rect(&r),
             AtlasCommand::PushClipLayer(c) => target.push_clip_layer(&c),
             AtlasCommand::PushClipPath(c) => target.push_clip_path(&c),

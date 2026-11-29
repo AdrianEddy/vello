@@ -10,6 +10,7 @@ use crate::peniko::BlendMode;
 use alloc::sync::Arc;
 use vello_common::paint::{Image, ImageSource, PaintType, Tint};
 use vello_common::pixmap::Pixmap;
+use vello_common::strip_generator::CoverageTransfer;
 
 // TODO: This trait is only temporary and will hopefully be replaced once we have a better
 // unifying imaging API.
@@ -21,8 +22,9 @@ pub trait DrawSink {
     fn set_paint(&mut self, paint: AtlasPaint);
     /// Set the paint transform.
     fn set_paint_transform(&mut self, t: Affine);
-    /// Fill a path with the current paint and transform.
-    fn fill_path(&mut self, path: &BezPath);
+    /// Fill a path with the current paint and transform, mapping its coverage through
+    /// `coverage_transfer` before it is clipped.
+    fn fill_path(&mut self, path: &BezPath, coverage_transfer: CoverageTransfer);
     /// Fill a rectangle with the current paint and transform.
     fn fill_rect(&mut self, rect: &Rect);
     // TODO: `push/pop_clip_layer` are only needed temporarily for Vello renderers so the impact of

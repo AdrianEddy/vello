@@ -32,6 +32,7 @@ use peniko::BlendMode;
 use peniko::color::{AlphaColor, Srgb};
 use vello_common::fearless_simd::Level;
 use vello_common::paint::ImageId;
+use vello_common::strip_generator::CoverageTransfer;
 
 #[derive(Debug)]
 pub(crate) struct GlyphAtlasResources {
@@ -366,8 +367,8 @@ impl DrawSink for RenderContext {
     }
 
     #[inline]
-    fn fill_path(&mut self, path: &BezPath) {
-        Self::fill_path(self, path);
+    fn fill_path(&mut self, path: &BezPath, coverage_transfer: CoverageTransfer) {
+        Self::fill_path_with_transfer(self, path, coverage_transfer);
     }
 
     #[inline]
