@@ -366,8 +366,10 @@ impl Renderer for CpuRenderer {
     }
 }
 
+/// Hold this while a test submits GPU work, as `GpuRenderer` does, so that tests don't use the
+/// GPU concurrently.
 #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
-static WGPU_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub static WGPU_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
 fn create_wgpu_device_queue() -> (wgpu::Device, wgpu::Queue) {
