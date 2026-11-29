@@ -22,6 +22,10 @@ This release has an [MSRV][] of 1.89.
 - Breaking change: `pop_clip` panics for a clip pushed outside the current layer, and `pop_layer` panics while clips pushed inside the layer are still active. ([#2113][] by [@LaurenzV][])
 - Drawing pixel-aligned rectangles is cheaper. ([#1784][] by [@AdrianEddy][])
 
+### Fixed
+
+- Edge pixels of anti-aliased rectangles differing from `vello_cpu`, and from the same rectangles under a clip path, by up to two levels. Corner pixels can still differ by one level. ([#1784][] by [@AdrianEddy][])
+
 ## [0.5.0][] - 2026-12-07
 
 This release has an [MSRV][] of 1.89.
