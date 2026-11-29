@@ -54,6 +54,7 @@ This release has an [MSRV][] of 1.89.
 ### Fixed
 
 - Draws after the first 2^24 - 1 opaque draws of a render being drawn out of order or not at all. (by [@AdrianEddy][])
+- Drawing pixel-aligned rectangles is cheaper. ([#1784][] by [@AdrianEddy][])
 
 ## [0.4.0][] - 2026-11-11
 
@@ -448,6 +449,7 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#1779]: https://github.com/linebender/vello/pull/1779
 [#1781]: https://github.com/linebender/vello/pull/1781
 [#1788]: https://github.com/linebender/vello/pull/1788
+[#1784]: https://github.com/linebender/vello/pull/1784
 [#1791]: https://github.com/linebender/vello/pull/1791
 [#1792]: https://github.com/linebender/vello/pull/1792
 [#1794]: https://github.com/linebender/vello/pull/1794
