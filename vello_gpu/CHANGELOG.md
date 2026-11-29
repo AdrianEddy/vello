@@ -42,6 +42,10 @@ This release has an [MSRV][] of 1.89.
 
 - `ClearSettings::Rects` uses the unquantized premultiplied color, as `ClearSettings::Viewport` does, instead of an 8-bit approximation. (by [@AdrianEddy][])
 
+### Fixed
+
+- A blend layer whose clip covers none of the visible part of its clip's bounding box no longer panics the wgpu backend. (by [@AdrianEddy][])
+
 ## [0.4.0][] - 2026-11-11
 
 This release has an [MSRV][] of 1.89.
