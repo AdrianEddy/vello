@@ -20,6 +20,7 @@ This release has an [MSRV][] of 1.89.
 
 - Non-isolated clips (`push_clip_path` and `push_clip_rect`) now constrain the visible area instead of each drawn path. Filters near the edge of a clip take the content outside it into account, and filters and destructive blend modes no longer affect pixels outside it. ([#2113][] by [@LaurenzV][])
 - Breaking change: `pop_clip` panics for a clip pushed outside the current layer, and `pop_layer` panics while clips pushed inside the layer are still active. ([#2113][] by [@LaurenzV][])
+- Glyphs evicted from the atlas by age are cleared at the start of the next render, in one pass per atlas page. On wgpu this makes large evictions much faster. ([#2158][] by [@AdrianEddy][])
 
 ### Fixed
 
@@ -522,6 +523,7 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#2108]: https://github.com/linebender/vello/pull/2108
 [#2113]: https://github.com/linebender/vello/pull/2113
 [#2156]: https://github.com/linebender/vello/pull/2156
+[#2158]: https://github.com/linebender/vello/pull/2158
 
 [Unreleased]: https://github.com/linebender/vello/compare/sparse-strips-v0.5.0...HEAD
 [0.5.0]: https://github.com/linebender/vello/compare/sparse-strips-v0.4.0...sparse-strips-v0.5.0
