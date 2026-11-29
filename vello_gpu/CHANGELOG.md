@@ -40,6 +40,7 @@ This release has an [MSRV][] of 1.89.
 - Rendering a scene keeps the cached glyphs that it draws in the glyph atlas, so that a scene encoded once and rendered every frame no longer fails with `RenderError::MissingAtlasEntry`, or draws other glyphs, after 65 to 128 renders. A scene that draws a glyph that is no longer cached now also fails with `RenderError::MissingAtlasEntry` when a pixmap took its slot. ([#2156][] by [@AdrianEddy][])
 - `ClearSettings::Rects` uses the unquantized premultiplied color, as `ClearSettings::Viewport` does, instead of an 8-bit approximation. ([#2154][] by [@AdrianEddy][])
 - Content past the right or bottom edge of a scene is no longer drawn up to the next tile boundary when that edge lies inside the target. ([#2153][] by [@AdrianEddy][])
+- Draws after the first 2^24 - 1 opaque draws of a render being drawn out of order or not at all. ([#2152][] by [@AdrianEddy][])
 
 ## [0.5.0][] - 2026-12-07
 
@@ -548,6 +549,7 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#2154]: https://github.com/linebender/vello/pull/2154
 [#2153]: https://github.com/linebender/vello/pull/2153
 [#2162]: https://github.com/linebender/vello/pull/2162
+[#2152]: https://github.com/linebender/vello/pull/2152
 
 [Unreleased]: https://github.com/linebender/vello/compare/sparse-strips-v0.5.0...HEAD
 [0.5.0]: https://github.com/linebender/vello/compare/sparse-strips-v0.4.0...sparse-strips-v0.5.0
