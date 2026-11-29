@@ -19,6 +19,7 @@ This release has an [MSRV][] of 1.89.
 - `Resources::with_hint_cache_config` and a re-export of `HintCacheConfig`, which set how many glyph hinting instances the resources cache. (by [@grebmeg][])
 - Support for `FilterPrimitive::ColorMatrix`. ([#1765][] by [@AdrianEddy][], [@waywardmonkeys][])
 - Support for coverage transfers on filled outline glyphs via `GlyphRunBuilder::coverage_transfer` and `glifo::CoverageTransfer`. (by [@AdrianEddy][])
+- `Resources::with_glyph_maintenance` and `Resources::maintain_glyphs`, to age the glyph caches once per frame instead of after every render, and a re-export of `GlyphMaintenance`. ([#1788][] by [@AdrianEddy][])
 
 ### Changed
 
@@ -288,6 +289,7 @@ This is the initial release. No changelog was kept for this release.
 
 See also the [vello_common 0.0.1](../vello_common/CHANGELOG.md#001---2025-05-10) release.
 
+[@AdrianEddy]: https://github.com/AdrianEddy
 [@DJMcNab]: https://github.com/DJMcNab
 [@AdrianEddy]: https://github.com/AdrianEddy
 [@b0nes164]: https://github.com/b0nes164
@@ -360,6 +362,7 @@ See also the [vello_common 0.0.1](../vello_common/CHANGELOG.md#001---2025-05-10)
 [#1763]: https://github.com/linebender/vello/pull/1763
 [#1765]: https://github.com/linebender/vello/pull/1765
 [#1787]: https://github.com/linebender/vello/pull/1787
+[#1788]: https://github.com/linebender/vello/pull/1788
 [#1803]: https://github.com/linebender/vello/pull/1803
 [#1845]: https://github.com/linebender/vello/pull/1845
 [#1853]: https://github.com/linebender/vello/pull/1853
