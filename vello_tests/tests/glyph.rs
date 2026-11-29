@@ -899,7 +899,7 @@ fn glyphs_bitmap_noto(ctx: &mut impl Renderer, enable_caching: bool) {
         .unwrap();
 }
 
-#[vello_test(width = 300, height = 190, skip_gpu, cpu_u8_tolerance = 1)]
+#[vello_test(width = 300, height = 190, cpu_u8_tolerance = 1)]
 fn glyphs_bitmap_noto_transformed(ctx: &mut impl Renderer) {
     let (font, glyphs) = layout_glyphs_noto_cbtf("✅", 40.0);
     for transform in [
