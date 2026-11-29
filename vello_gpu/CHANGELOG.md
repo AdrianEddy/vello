@@ -23,6 +23,7 @@ This release has an [MSRV][] of 1.89.
 - Support for coverage transfers on filled outline glyphs via `GlyphRunBuilder::coverage_transfer` and `glifo::CoverageTransfer`. (by [@AdrianEddy][])
 - `RenderSettings::with_glyph_maintenance` and `Resources::maintain_glyphs`, to age the glyph caches once per frame instead of after every render, and a re-export of `GlyphMaintenance`. The setting is kept across `reset_and_shrink`. ([#1788][] by [@AdrianEddy][])
 - `Scene::transform`, matching Vello CPU. (by [@AdrianEddy][])
+- `RenderOptions::region`, which confines a render to rectangles of the target and leaves its other pixels untouched. (by [@AdrianEddy][])
 
 ### Changed
 
