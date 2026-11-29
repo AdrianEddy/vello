@@ -34,6 +34,7 @@ This release has an [MSRV][] of 1.89.
 
 - A panic in `render` on color bitmap glyphs that were not in the glyph atlas. They are now drawn from the glyph atlas when atlas caching is enabled and they fit in it, and otherwise skipped and reported in the error that filling or stroking the glyph run returns. (by [@AdrianEddy][])
 - The wgpu renderer no longer clears glyphs evicted by a render before that render's commands run. (by [@AdrianEddy][])
+- `ClearSettings::Rects` uses the unquantized premultiplied color, as `ClearSettings::Viewport` does, instead of an 8-bit approximation. (by [@AdrianEddy][])
 
 ## [0.4.0][] - 2026-11-11
 
