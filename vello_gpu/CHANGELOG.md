@@ -18,6 +18,7 @@ This release has an [MSRV][] of 1.89.
 - Pixmap images that use pad extend, nearest or bilinear sampling, and no tint other than opacity are sampled with the GPU's texture sampler, and no longer require the `full_image_support` feature. This includes bitmap glyphs drawn without glyph atlas caching.
 - Support for `FilterPrimitive::ColorMatrix`, behind the `filter_color_matrix` feature (enabled by default through `all_shader_features`). ([#1765][] by [@AdrianEddy][], [@waywardmonkeys][])
 - Support for coverage transfers, set on a fill with `FillDraw::with_coverage_transfer` and on filled outline glyphs with `GlyphRunBuilder::coverage_transfer`. A rectangle with a transfer other than the identity is filled as a path. `CoverageTransfer` is re-exported. ([#2165][] by [@AdrianEddy][])
+- `RenderSettings::with_glyph_maintenance` and `Resources::maintain_glyphs`, to age the glyph caches once per frame instead of after every render, and a re-export of `GlyphMaintenance`. The setting is kept across `reset_and_shrink`. ([#1788][] by [@AdrianEddy][])
 
 ### Changed
 
@@ -447,6 +448,7 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#1778]: https://github.com/linebender/vello/pull/1778
 [#1779]: https://github.com/linebender/vello/pull/1779
 [#1781]: https://github.com/linebender/vello/pull/1781
+[#1788]: https://github.com/linebender/vello/pull/1788
 [#1791]: https://github.com/linebender/vello/pull/1791
 [#1792]: https://github.com/linebender/vello/pull/1792
 [#1794]: https://github.com/linebender/vello/pull/1794

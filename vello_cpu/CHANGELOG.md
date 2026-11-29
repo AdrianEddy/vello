@@ -18,6 +18,7 @@ This release has an [MSRV][] of 1.89.
 - Masks that cover only part of the target, placed with `MaskRef::with_offset`. Nothing of the masked content is painted outside of the mask. ([#2068][] by [@yhay81][])
 - Support for `FilterPrimitive::ColorMatrix`. ([#1765][] by [@AdrianEddy][], [@waywardmonkeys][])
 - Support for coverage transfers, set on a fill with `FillDraw::with_coverage_transfer` and on filled outline glyphs with `GlyphRunBuilder::coverage_transfer`. A rectangle with a transfer other than the identity is filled as a path. `CoverageTransfer` is re-exported. ([#2165][] by [@AdrianEddy][])
+- `Resources::with_glyph_maintenance` and `Resources::maintain_glyphs`, to age the glyph caches once per frame instead of after every render, and a re-export of `GlyphMaintenance`. ([#1788][] by [@AdrianEddy][])
 
 ### Changed
 
@@ -393,6 +394,7 @@ See also the [vello_common 0.0.1](../vello_common/CHANGELOG.md#001---2025-05-10)
 [#1763]: https://github.com/linebender/vello/pull/1763
 [#1765]: https://github.com/linebender/vello/pull/1765
 [#1787]: https://github.com/linebender/vello/pull/1787
+[#1788]: https://github.com/linebender/vello/pull/1788
 [#1803]: https://github.com/linebender/vello/pull/1803
 [#1845]: https://github.com/linebender/vello/pull/1845
 [#1853]: https://github.com/linebender/vello/pull/1853
