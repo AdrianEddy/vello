@@ -23,6 +23,7 @@ This release has an [MSRV][] of 1.89.
 ### Fixed
 
 - PNG bitmap glyphs being decoded on every draw, even when they were already in the glyph atlas.
+- Rotated, skewed and stretched text drawn upright or at the wrong size, and color glyphs drawn cropped, when the glyph atlas held the same glyphs from a differently transformed run. (by [@AdrianEddy][])
 
 ## [0.6.0][] - 2026-12-07
 
@@ -109,6 +110,7 @@ The first release of Glifo!
 
 Glifo moved to the Vello repo in [#1539][] and was prepared for release by [@conor-93][], [@grebmeg][], [@jrmoulton][], [@LaurenzV][], [@nicoburns][], [@oscargus][], [@taj-p][], and [@xStrom][].
 
+[@AdrianEddy]: https://github.com/AdrianEddy
 [@conor-93]: https://github.com/conor-93
 [@grebmeg]: https://github.com/grebmeg
 [@jrmoulton]: https://github.com/jrmoulton
