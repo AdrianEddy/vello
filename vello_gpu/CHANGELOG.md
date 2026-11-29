@@ -51,6 +51,10 @@ This release has an [MSRV][] of 1.89.
 
 - Content past the right or bottom edge of a scene is no longer drawn up to the next tile boundary when that edge lies inside the target. (by [@AdrianEddy][])
 
+### Fixed
+
+- Draws after the first 2^24 - 1 opaque draws of a render being drawn out of order or not at all. (by [@AdrianEddy][])
+
 ## [0.4.0][] - 2026-11-11
 
 This release has an [MSRV][] of 1.89.
