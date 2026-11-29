@@ -16,6 +16,10 @@ This release has an [MSRV][] of 1.89.
 
 - `HintCacheConfig`, which sets how many hinting instances a `HintCache` keeps. Set it with `HintCache::with_config` or `GlyphPrepCache::with_hint_cache_config`, and read it with `HintCache::config` or `GlyphPrepCache::hint_cache_config`. The default stays at 16; raise it when a frame draws more combinations of font, size, and variation setting, or every hinted run rebuilds its hinting data. (by [@grebmeg][])
 
+### Changed
+
+- Bitmap glyphs are cached in the glyph atlas whatever the run's transform and font size, as their atlas entry holds the strike's pixels. `GlyphCacheConfig::max_cached_font_size` no longer applies to them. (by [@AdrianEddy][])
+
 ### Removed
 
 - Breaking change: `GlyphCaches`, which nothing could use outside Glifo. Renderers keep a `GlyphPrepCache` and a `GlyphAtlas` themselves. (by [@grebmeg][])
