@@ -24,6 +24,11 @@ This release has an [MSRV][] of 1.89.
 
 - Breaking change: `Scene::reset_and_resize` and `Scene::reset_and_shrink` have been removed in favor of `Scene::reset_with`. (by [@LaurenzV][])
 - The WebGL bootstrap module in `webgl_bootstrap::JS_MODULE` uses computed keys (`["gl"]`) for the property names the renderer reads, so formatters and lint fixes that drop redundant quotes can't expose them to minifiers that rename properties. ([#2086][] by [@grebmeg][])
+- Glyphs evicted from the atlas are cleared at the start of the next render, in one pass per atlas page. On wgpu this makes large evictions much faster. (by [@AdrianEddy][])
+
+### Fixed
+
+- The wgpu renderer no longer clears glyphs evicted by a render before that render's commands run. (by [@AdrianEddy][])
 
 ## [0.4.0][] - 2026-11-11
 

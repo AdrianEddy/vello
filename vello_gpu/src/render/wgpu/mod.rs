@@ -31,11 +31,13 @@ use alloc::vec::Vec;
 #[cfg(feature = "text")]
 use atlas::write_pixmap_to_atlas;
 use core::fmt::Debug;
-#[cfg(feature = "text")]
-use glifo::PendingClearRect;
 use hashbrown::HashMap;
+#[cfg(feature = "text")]
+use passes::clear::clear_rects;
 use passes::{Programs, RendererContext};
 use resources::GpuResources;
+#[cfg(feature = "text")]
+use vello_common::color::AlphaColor;
 use vello_common::geometry::{RectU16, SizeU16};
 use vello_common::image_cache::ImageCache;
 use vello_common::multi_atlas::{AtlasConfig, AtlasId};
@@ -128,8 +130,6 @@ pub struct Renderer {
         expect(dead_code, reason = "only read when probing")
     )]
     target_format: wgpu::TextureFormat,
-    #[cfg(feature = "text")]
-    atlas_clear_scratch: Vec<u8>,
 }
 
 impl Renderer {
@@ -188,8 +188,6 @@ impl Renderer {
             resources: gpu_resources,
             scene_preparer,
             target_format: render_target_config.format,
-            #[cfg(feature = "text")]
-            atlas_clear_scratch: Vec::new(),
         };
 
         (renderer, resources)
@@ -235,10 +233,6 @@ impl Renderer {
             self.scene_preparer.layers_config,
             self.resources.resource_texture_dimension_2d,
         );
-        #[cfg(feature = "text")]
-        {
-            self.atlas_clear_scratch = Vec::new();
-        }
     }
 
     /// Render `scene` into `target`, recording the GPU commands into `encoder`.
@@ -264,6 +258,7 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         #[cfg(feature = "text")]
         {
+            self.clear_evicted_glyphs(resources);
             resources.before_render(
                 self,
                 |renderer, glyph_renderer, atlas_count, atlas_config, atlas_id| {
@@ -302,11 +297,7 @@ impl Renderer {
         );
 
         #[cfg(feature = "text")]
-        resources.after_render(self, |renderer, rect| {
-            clear_atlas_region(renderer, rect);
-
-            Ok::<(), RenderError>(())
-        })?;
+        resources.after_render();
         result
     }
 
@@ -479,6 +470,57 @@ impl Renderer {
         Ok(())
     }
 
+    /// Clear the atlas regions of the glyphs evicted since the previous render.
+    ///
+    /// Glyphs encoded since then may have been allocated into these regions, and this render
+    /// writes them into the atlas, so this must run first.
+    #[cfg(feature = "text")]
+    fn clear_evicted_glyphs(&mut self, resources: &mut Resources) {
+        let scratch_buffers = &mut self.scene_preparer.scratch_buffers;
+        let regions = &mut scratch_buffers.evicted_glyph_regions;
+        regions.extend(resources.drain_evicted_glyph_regions());
+        if regions.is_empty() {
+            return;
+        }
+        regions.sort_unstable_by_key(|region| region.page_index);
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Clear Evicted Glyphs"),
+            });
+        let (atlas_width, atlas_height) = self.resources.atlas_size;
+        for page in regions.chunk_by(|a, b| a.page_index == b.page_index) {
+            // A page without a texture has never been written to.
+            let Some(view) = self
+                .resources
+                .atlas_texture_views
+                .get(page[0].page_index as usize)
+            else {
+                continue;
+            };
+            clear_rects(
+                &self.device,
+                &mut encoder,
+                view,
+                &self.programs.clear.layer,
+                [atlas_width, atlas_height],
+                AlphaColor::TRANSPARENT,
+                page.iter().map(|region| {
+                    RectU16::new(
+                        region.x,
+                        region.y,
+                        region.x + region.width,
+                        region.y + region.height,
+                    )
+                }),
+                &mut scratch_buffers.clear_instances,
+            );
+        }
+        self.queue.submit([encoder.finish()]);
+        regions.clear();
+    }
+
     #[cfg(feature = "text")]
     fn write_to_atlas(
         &mut self,
@@ -506,34 +548,4 @@ impl Renderer {
             .get(atlas_id.as_u32() as usize)
             .unwrap()
     }
-}
-
-#[cfg(feature = "text")]
-fn clear_atlas_region(renderer: &mut Renderer, rect: &PendingClearRect) {
-    // TODO: Can we optimize this more?
-    let byte_count = rect.width as usize * rect.height as usize * 4;
-    renderer.atlas_clear_scratch.resize(byte_count, 0);
-    renderer.queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: renderer.atlas_texture(AtlasId::new(rect.page_index)),
-            mip_level: 0,
-            origin: wgpu::Origin3d {
-                x: rect.x as u32,
-                y: rect.y as u32,
-                z: 0,
-            },
-            aspect: wgpu::TextureAspect::All,
-        },
-        &renderer.atlas_clear_scratch[..byte_count],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(rect.width as u32 * 4),
-            rows_per_image: None,
-        },
-        Extent3d {
-            width: rect.width as u32,
-            height: rect.height as u32,
-            depth_or_array_layers: 1,
-        },
-    );
 }
