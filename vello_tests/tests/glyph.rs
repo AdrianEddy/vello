@@ -10,8 +10,7 @@ use crate::util::{
     layout_glyphs_noto_cbtf, layout_glyphs_noto_colr, layout_glyphs_roboto,
     layout_glyphs_twemoji_colr, stops_blue_green_red_yellow,
 };
-use glifo::{CoverageTransfer, FontEmbolden, Glyph};
-use glifo::{FontEmbolden, Glyph, GlyphMaintenance};
+use glifo::{CoverageTransfer, FontEmbolden, Glyph, GlyphMaintenance};
 use std::f64::consts::FRAC_PI_4;
 use std::iter;
 use std::sync::Arc;

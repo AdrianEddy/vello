@@ -241,7 +241,7 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
 
         // Pixel-aligned rects, such as cached glyphs, need no anti-aliasing.
         if let Some(pixels) = pixel_bounds(edges) {
-            self.push_rect_part(RectPart::full(pixels), paint, depth_index);
+            self.push_rect_part(RectPart::full(pixels), paint, depth_index, opaque_pass);
             return;
         }
 
@@ -257,15 +257,18 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
         .into_iter()
         .flatten()
         {
-            self.push_rect_part(part, paint, depth_index);
+            self.push_rect_part(part, paint, depth_index, opaque_pass);
         }
     }
 
-            if !(opaque_pass && part.frac == 0 && self.push_opaque(strip, paint.texture_source)) {
-                self.draw.push(self.strips, strip, paint.texture_source);
-            }
     #[inline(always)]
-    fn push_rect_part(&mut self, part: RectPart, paint: PackedPaint, depth_index: u32) {
+    fn push_rect_part(
+        &mut self,
+        part: RectPart,
+        paint: PackedPaint,
+        depth_index: u32,
+        opaque_pass: bool,
+    ) {
         let shifted = part.shift(self.state.target.geometry_shift());
 
         let strip = GpuStrip::from_rect(
@@ -276,7 +279,7 @@ impl<'a, T: DrawTarget> DrawBuilder<'a, T> {
             depth_index,
         );
 
-        if !(paint.opaque && part.is_full() && self.push_opaque(strip, paint.texture_source)) {
+        if !(opaque_pass && part.is_full() && self.push_opaque(strip, paint.texture_source)) {
             self.draw.push(self.strips, strip, paint.texture_source);
         }
     }
@@ -1164,54 +1167,6 @@ mod tests {
     }
 
     #[test]
-    fn opaque_draws_past_the_last_depth_index_use_the_alpha_pass() {
-        // The vertex shader maps larger depth indices to depths that are no longer distinct, and
-        // then to depths below zero.
-        const LAST_DEPTH_INDEX: u32 = (1 << 24) - 1;
-        let mut case = DrawCase::new(RootTarget::UserSurface, RectU16::new(0, 0, 64, 8));
-        case.state.depth_counter = DepthCounter {
-            count: LAST_DEPTH_INDEX - 1,
-        };
-        let mut draw = Draw::default();
-
-        // An opaque rect takes the last depth index. Then a translucent rect, an opaque path with a
-        // solid span and another opaque rect.
-        case.rect(&mut draw, rect(0.0), solid(1.0), no_paints());
-        case.rect(&mut draw, rect(8.0), solid(0.5), no_paints());
-        case.path(&mut draw, Rect::new(16.0, 0.0, 32.0, 4.0), solid(1.0));
-        case.rect(&mut draw, rect(40.0), solid(1.0), no_paints());
-
-        assert_eq!(
-            case.buffers
-                .opaque
-                .strips()
-                .iter()
-                .map(|strip| (strip.x, strip.depth_index))
-                .collect::<Vec<_>>(),
-            [(0, LAST_DEPTH_INDEX)]
-        );
-        let alpha_strips = case.buffers.strips.ranged(&draw.strip_ranges);
-        assert!(
-            alpha_strips
-                .iter()
-                .all(|strip| strip.depth_index == LAST_DEPTH_INDEX),
-            "the other draws share the last depth index"
-        );
-        let covers = |x: u16, rect: bool| {
-            alpha_strips.iter().any(|strip| {
-                strip.x <= x
-                    && x < strip.x + strip.width
-                    && ((strip.paint_and_rect_flag & super::RECT_STRIP_FLAG) != 0) == rect
-            })
-        };
-        assert!(covers(9, true), "the translucent rect is in the alpha pass");
-        assert!(
-            covers(24, false),
-            "the path's solid span is in the alpha pass"
-        );
-        assert!(
-            covers(41, true),
-            "the last opaque rect is in the alpha pass"
     fn pixel_aligned_rect_is_one_part() {
         let mut case = DrawCase::new(RootTarget::UserSurface, RectU16::new(0, 0, 64, 64));
         let mut draw = Draw::default();
@@ -1261,6 +1216,58 @@ mod tests {
                 .map(|strip| strip.col_idx_or_rect_frac.to_le_bytes())
                 .collect::<Vec<_>>(),
             [[191, 128, 223, 32]]
+        );
+    }
+
+    #[test]
+    fn opaque_draws_past_the_last_depth_index_use_the_alpha_pass() {
+        // The vertex shader maps larger depth indices to depths that are no longer distinct, and
+        // then to depths below zero.
+        const LAST_DEPTH_INDEX: u32 = (1 << 24) - 1;
+        let mut case = DrawCase::new(RootTarget::UserSurface, RectU16::new(0, 0, 64, 8));
+        case.state.depth_counter = DepthCounter {
+            count: LAST_DEPTH_INDEX - 1,
+        };
+        let mut draw = Draw::default();
+
+        // An opaque rect takes the last depth index. Then a translucent rect, an opaque path with a
+        // solid span and another opaque rect.
+        case.rect(&mut draw, rect(0.0), solid(1.0), no_paints());
+        case.rect(&mut draw, rect(8.0), solid(0.5), no_paints());
+        case.path(&mut draw, Rect::new(16.0, 0.0, 32.0, 4.0), solid(1.0));
+        case.rect(&mut draw, rect(40.0), solid(1.0), no_paints());
+
+        assert_eq!(
+            case.buffers
+                .opaque
+                .strips()
+                .iter()
+                .map(|strip| (strip.x, strip.depth_index))
+                .collect::<Vec<_>>(),
+            [(0, LAST_DEPTH_INDEX)]
+        );
+        let alpha_strips = case.buffers.strips.ranged(&draw.strip_ranges);
+        assert!(
+            alpha_strips
+                .iter()
+                .all(|strip| strip.depth_index == LAST_DEPTH_INDEX),
+            "the other draws share the last depth index"
+        );
+        let covers = |x: u16, rect: bool| {
+            alpha_strips.iter().any(|strip| {
+                strip.x <= x
+                    && x < strip.x + strip.width
+                    && ((strip.paint_and_rect_flag & super::RECT_STRIP_FLAG) != 0) == rect
+            })
+        };
+        assert!(covers(9, true), "the translucent rect is in the alpha pass");
+        assert!(
+            covers(24, false),
+            "the path's solid span is in the alpha pass"
+        );
+        assert!(
+            covers(41, true),
+            "the last opaque rect is in the alpha pass"
         );
     }
 }

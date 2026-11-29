@@ -30,34 +30,16 @@ This release has an [MSRV][] of 1.89.
 - Breaking change: `Scene::reset_and_resize` and `Scene::reset_and_shrink` have been removed in favor of `Scene::reset_with`. (by [@LaurenzV][])
 - The WebGL bootstrap module in `webgl_bootstrap::JS_MODULE` uses computed keys (`["gl"]`) for the property names the renderer reads, so formatters and lint fixes that drop redundant quotes can't expose them to minifiers that rename properties. ([#2086][] by [@grebmeg][])
 - Glyphs evicted from the atlas are cleared at the start of the next render, in one pass per atlas page. On wgpu this makes large evictions much faster. (by [@AdrianEddy][])
-
-### Fixed
-
-- The wgpu renderer no longer clears glyphs evicted by a render before that render's commands run. (by [@AdrianEddy][])
-
-### Fixed
-
-- A panic in `render` on color bitmap glyphs that were not in the glyph atlas. They are now drawn from the glyph atlas when atlas caching is enabled and they fit in it, and otherwise skipped and reported in the error that filling or stroking the glyph run returns. (by [@AdrianEddy][])
-
-### Fixed
-
-- `ClearSettings::Rects` uses the unquantized premultiplied color, as `ClearSettings::Viewport` does, instead of an 8-bit approximation. (by [@AdrianEddy][])
-
-### Fixed
-
-- A blend layer whose clip covers none of the visible part of its clip's bounding box no longer panics the wgpu backend. (by [@AdrianEddy][])
-
-### Fixed
-
-- Content past the right or bottom edge of a scene is no longer drawn up to the next tile boundary when that edge lies inside the target. (by [@AdrianEddy][])
-
-### Fixed
-
-- Draws after the first 2^24 - 1 opaque draws of a render being drawn out of order or not at all. (by [@AdrianEddy][])
 - Drawing pixel-aligned rectangles is cheaper. ([#1784][] by [@AdrianEddy][])
 
 ### Fixed
 
+- A panic in `render` on color bitmap glyphs that were not in the glyph atlas. They are now drawn from the glyph atlas when atlas caching is enabled and they fit in it, and otherwise skipped and reported in the error that filling or stroking the glyph run returns. (by [@AdrianEddy][])
+- The wgpu renderer no longer clears glyphs evicted by a render before that render's commands run. (by [@AdrianEddy][])
+- `ClearSettings::Rects` uses the unquantized premultiplied color, as `ClearSettings::Viewport` does, instead of an 8-bit approximation. (by [@AdrianEddy][])
+- A blend layer whose clip covers none of the visible part of its clip's bounding box no longer panics the wgpu backend. (by [@AdrianEddy][])
+- Content past the right or bottom edge of a scene is no longer drawn up to the next tile boundary when that edge lies inside the target. (by [@AdrianEddy][])
+- Draws after the first 2^24 - 1 opaque draws of a render being drawn out of order or not at all. (by [@AdrianEddy][])
 - Edge pixels of anti-aliased rectangles differing from `vello_cpu`, and from the same rectangles under a clip path, by up to two levels. Corner pixels can still differ by one level. ([#1784][] by [@AdrianEddy][])
 
 ## [0.4.0][] - 2026-11-11
@@ -452,8 +434,8 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#1778]: https://github.com/linebender/vello/pull/1778
 [#1779]: https://github.com/linebender/vello/pull/1779
 [#1781]: https://github.com/linebender/vello/pull/1781
-[#1788]: https://github.com/linebender/vello/pull/1788
 [#1784]: https://github.com/linebender/vello/pull/1784
+[#1788]: https://github.com/linebender/vello/pull/1788
 [#1791]: https://github.com/linebender/vello/pull/1791
 [#1792]: https://github.com/linebender/vello/pull/1792
 [#1794]: https://github.com/linebender/vello/pull/1794

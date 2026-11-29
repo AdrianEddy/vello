@@ -22,10 +22,8 @@ use crate::kurbo::Rect;
 use crate::kurbo::Vec2;
 use crate::kurbo::{self, Affine, BezPath, Diagonal2, Join, Line, ParamCurve as _, PathSeg, Shape};
 use crate::peniko::FontData;
-use crate::renderer::{fill_glyph, render_cached_glyph, stroke_glyph};
-use crate::util::{AffineExt, biased_floor, biased_fract};
 use crate::renderer::{fill_bitmap_glyph, fill_glyph, render_cached_glyph, stroke_glyph};
-use crate::util::AffineExt;
+use crate::util::{AffineExt, biased_floor, biased_fract};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -484,16 +482,16 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
 
         let hinted = hinting_instance.is_some();
 
-        let colr_cache_enabled = self
-            .atlas_cacher
-            .config()
-            .is_some_and(|config| draw_props.font_size <= config.max_cached_font_size);
         // Outline and COLR atlas entries are rasterized for an upright run at its font size, and
         // their cache keys hold no transform, so only runs drawn upright at that size may use
         // them: those whose scale was absorbed into the font size, leaving an identity linear
         // part, which every glyph of the run shares.
         let [a, b, c, d, _, _] = draw_props.effective_transform.as_coeffs();
-        let colr_cache_enabled = colr_bitmap_cache_enabled && [a, b, c, d] == [1.0, 0.0, 0.0, 1.0];
+        let colr_cache_enabled = self
+            .atlas_cacher
+            .config()
+            .is_some_and(|config| draw_props.font_size <= config.max_cached_font_size)
+            && [a, b, c, d] == [1.0, 0.0, 0.0, 1.0];
         // A bitmap entry has the size of its strike, whatever the font size.
         let bitmap_cache_enabled = self.atlas_cacher.config().is_some();
         let outline_cache_enabled = colr_cache_enabled
@@ -537,19 +535,6 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
             let outline_cache_key = outline_cache_enabled.then(|| {
                 // Must split `x` the same way `render_outline_glyph_from_atlas` places the quad.
                 let fractional_x = biased_fract(outline_transform.translation().x) as f32;
-                GlyphCacheKey::new(
-                    font_info.id,
-                    font_info.index,
-                    glyph.id,
-                    draw_props.font_size,
-                    hinted,
-                    fractional_x,
-                    BLACK,
-                    BLACK_PACKED,
-                    font_embolden,
-                    normalized_coords,
-                )
-                let fractional_x = outline_transform.translation().x.fract() as f32;
                 GlyphCacheKey {
                     coverage_transfer,
                     ..GlyphCacheKey::new(
@@ -2411,11 +2396,10 @@ mod tests {
 
     /// A renderer that records the coverage transfer of each path it fills and counts strokes.
     #[derive(Default)]
-    struct NoopRenderer {
-        declines_pixmaps: bool,
     struct RecordingRenderer {
         fills: Vec<CoverageTransfer>,
         strokes: usize,
+        declines_pixmaps: bool,
     }
 
     static BLACK_PAINT: PaintType = PaintType::Solid(BLACK);
@@ -2436,7 +2420,6 @@ mod tests {
     impl TestResources {
         fn with_atlas_size(size: u16) -> Self {
             Self {
-                renderer: NoopRenderer::default(),
                 renderer: RecordingRenderer::default(),
                 prep_cache: GlyphPrepCache::default(),
                 glyph_atlas: GlyphAtlas::default(),
@@ -2557,17 +2540,6 @@ mod tests {
         style: Style,
         resources: &mut TestResources,
     ) {
-        let result = try_draw_test_glyph(font, glyph, atlas_cache_enabled, style, resources);
-        assert_eq!(result, Ok(()));
-    }
-
-    fn try_draw_test_glyph(
-        font: &FontData,
-        glyph: Glyph,
-        atlas_cache_enabled: bool,
-        style: Style,
-        resources: &mut TestResources,
-    ) -> Result<(), GlyphRenderError> {
         draw_test_glyph_with_transfer(
             font,
             glyph,
@@ -2586,6 +2558,25 @@ mod tests {
         coverage_transfer: CoverageTransfer,
         resources: &mut TestResources,
     ) {
+        let result = try_draw_test_glyph(
+            font,
+            glyph,
+            atlas_cache_enabled,
+            style,
+            coverage_transfer,
+            resources,
+        );
+        assert_eq!(result, Ok(()));
+    }
+
+    fn try_draw_test_glyph(
+        font: &FontData,
+        glyph: Glyph,
+        atlas_cache_enabled: bool,
+        style: Style,
+        coverage_transfer: CoverageTransfer,
+        resources: &mut TestResources,
+    ) -> Result<(), GlyphRenderError> {
         let atlas_cacher = if atlas_cache_enabled {
             AtlasCacher::Enabled(&mut resources.glyph_atlas, &mut resources.image_cache)
         } else {
@@ -2745,14 +2736,26 @@ mod tests {
             }
 
             resources.renderer.declines_pixmaps = true;
-            let result =
-                try_draw_test_glyph(&font, glyph, atlas_cache_enabled, style, &mut resources);
+            let result = try_draw_test_glyph(
+                &font,
+                glyph,
+                atlas_cache_enabled,
+                style,
+                CoverageTransfer::IDENTITY,
+                &mut resources,
+            );
             assert_eq!(result, skipped);
             assert_eq!(resources.glyph_atlas.len(), 0);
 
             resources.renderer.declines_pixmaps = false;
-            let result =
-                try_draw_test_glyph(&font, glyph, atlas_cache_enabled, style, &mut resources);
+            let result = try_draw_test_glyph(
+                &font,
+                glyph,
+                atlas_cache_enabled,
+                style,
+                CoverageTransfer::IDENTITY,
+                &mut resources,
+            );
             assert_eq!(result, Ok(()));
         }
     }
