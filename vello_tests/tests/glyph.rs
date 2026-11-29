@@ -1257,3 +1257,29 @@ fn glyphs_decoration_transformed(ctx: &mut impl Renderer, enable_caching: bool) 
         y += buffer;
     }
 }
+
+/// The render whose cache maintenance first evicts a glyph that was cached before the first
+/// render and not used by a scene encoded since.
+fn first_evicting_render() -> u64 {
+    let config = glifo::GlyphCacheConfig::default();
+    (config.max_entry_age / config.eviction_frequency + 1) * config.eviction_frequency
+}
+
+#[vello_test(width = 300, height = 70)]
+fn glyphs_cached_until_evicted(ctx: &mut impl Renderer) {
+    let font_size = 50.0;
+    let (font, glyphs) = layout_glyphs_roboto("Hello, world!", font_size);
+
+    ctx.set_transform(Affine::translate((0., f64::from(font_size))));
+    ctx.set_paint(REBECCA_PURPLE);
+    ctx.glyph_run(&font)
+        .font_size(font_size)
+        .atlas_cache(true)
+        .fill_glyphs(glyphs.into_iter())
+        .unwrap();
+    ctx.flush();
+    // The last render, in `check_ref`, evicts the glyphs after drawing them.
+    for _ in 1..first_evicting_render() {
+        ctx.render();
+    }
+}
