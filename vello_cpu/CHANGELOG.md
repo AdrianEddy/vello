@@ -15,6 +15,7 @@ This release has an [MSRV][] of 1.89.
 ### Added
 
 - `Resources::with_memory_settings`, `MemorySettings` and re-exports of `AtlasConfig` and `AllocationStrategy`, which set the page size and page count of the glyph atlas, matching `MemorySettings::glyph_atlas_config` in Vello GPU. Previously, each page was always 4096×4096. ([#2138][] by [@grebmeg][])
+- `Resources::with_glyph_maintenance` and `Resources::maintain_glyphs`, to age the glyph caches once per frame instead of after every render, and a re-export of `GlyphMaintenance`. ([#1788][] by [@AdrianEddy][])
 
 ### Changed
 
@@ -376,6 +377,7 @@ See also the [vello_common 0.0.1](../vello_common/CHANGELOG.md#001---2025-05-10)
 [#1760]: https://github.com/linebender/vello/pull/1760
 [#1763]: https://github.com/linebender/vello/pull/1763
 [#1787]: https://github.com/linebender/vello/pull/1787
+[#1788]: https://github.com/linebender/vello/pull/1788
 [#1803]: https://github.com/linebender/vello/pull/1803
 [#1845]: https://github.com/linebender/vello/pull/1845
 [#1853]: https://github.com/linebender/vello/pull/1853
