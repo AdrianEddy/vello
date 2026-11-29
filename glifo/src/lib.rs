@@ -56,7 +56,8 @@ mod util;
 
 pub use atlas::{
     AtlasCommand, AtlasCommandRecorder, AtlasConfig, AtlasPaint, AtlasSlot, GLYPH_PADDING,
-    GlyphAtlas, GlyphCacheConfig, GlyphCacheKey, ImageCache, PendingClearRect, RasterMetrics,
+    GlyphAtlas, GlyphCacheConfig, GlyphCacheKey, GlyphMaintenance, ImageCache, PendingClearRect,
+    RasterMetrics,
 };
 pub use glyph::{
     AtlasCacher, FontEmbolden, Glyph, GlyphColr, GlyphPrepCache, GlyphPrepCacheMut,

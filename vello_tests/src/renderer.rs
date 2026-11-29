@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glifo::GlyphRunBackend;
+use glifo::{GlyphMaintenance, GlyphRunBackend};
 use vello_common::color::{AlphaColor, Srgb};
 use vello_common::filter_effects::Filter;
 use vello_common::kurbo::{Affine, BezPath, Rect, Stroke};
@@ -102,6 +102,10 @@ pub trait Renderer: Sized {
     /// Call it before drawing. Vello CPU's glyph atlas pages have a fixed size, so this does
     /// nothing for the CPU renderer.
     fn set_glyph_atlas_config(&mut self, config: AtlasConfig);
+    /// Recreate the renderer's resources (and the GPU renderers, with default settings otherwise)
+    /// with `glyph_maintenance`. Call it before drawing.
+    fn set_glyph_maintenance(&mut self, glyph_maintenance: GlyphMaintenance);
+    fn maintain_glyphs(&mut self);
     fn set_target_init(&mut self, target_init: GpuTargetInit<'static>);
     fn set_offset(&mut self, offset: (i32, i32));
     fn render(&mut self);
@@ -325,6 +329,14 @@ impl Renderer for CpuRenderer {
 
     fn set_glyph_atlas_config(&mut self, _: AtlasConfig) {}
 
+    fn set_glyph_maintenance(&mut self, glyph_maintenance: GlyphMaintenance) {
+        self.resources = Resources::new().with_glyph_maintenance(glyph_maintenance);
+    }
+
+    fn maintain_glyphs(&mut self) {
+        self.resources.maintain_glyphs();
+    }
+
     fn set_target_init(&mut self, target_init: GpuTargetInit<'static>) {
         self.target_init = target_init;
     }
@@ -418,6 +430,18 @@ pub struct GpuRenderer {
 
 #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
 impl GpuRenderer {
+    /// Replace the renderer and its resources with ones created with `settings`.
+    fn recreate_renderer(&mut self, settings: GpuRenderSettings) {
+        self.lock_gpu_test();
+        let config = vello_gpu::RenderTargetConfig {
+            format: self.texture.format(),
+            width: self.scene.width(),
+            height: self.scene.height(),
+        };
+        (self.renderer, self.resources) =
+            vello_gpu::Renderer::new_with(&self.device, &self.queue, &config, settings);
+    }
+
     fn new_with_settings(
         width: u16,
         height: u16,
@@ -707,19 +731,22 @@ impl Renderer for GpuRenderer {
     }
 
     fn set_glyph_atlas_config(&mut self, glyph_atlas_config: AtlasConfig) {
-        self.lock_gpu_test();
-        let settings =
-            GpuRenderSettings::default().with_memory_settings(vello_gpu::MemorySettings {
+        self.recreate_renderer(GpuRenderSettings::default().with_memory_settings(
+            vello_gpu::MemorySettings {
                 glyph_atlas_config,
                 ..vello_gpu::MemorySettings::default()
-            });
-        let config = vello_gpu::RenderTargetConfig {
-            format: self.texture.format(),
-            width: self.scene.width(),
-            height: self.scene.height(),
-        };
-        (self.renderer, self.resources) =
-            vello_gpu::Renderer::new_with(&self.device, &self.queue, &config, settings);
+            },
+        ));
+    }
+
+    fn set_glyph_maintenance(&mut self, glyph_maintenance: GlyphMaintenance) {
+        self.recreate_renderer(
+            GpuRenderSettings::default().with_glyph_maintenance(glyph_maintenance),
+        );
+    }
+
+    fn maintain_glyphs(&mut self) {
+        self.resources.maintain_glyphs();
     }
 
     fn set_target_init(&mut self, target_init: GpuTargetInit<'static>) {
@@ -1030,6 +1057,15 @@ pub fn read_webgl_pixels(
 
 #[cfg(all(target_arch = "wasm32", feature = "webgl"))]
 impl GpuRenderer {
+    /// Replace the renderer and its resources with ones created with `settings`.
+    fn recreate_renderer(&mut self, settings: GpuRenderSettings) {
+        use wasm_bindgen::JsCast;
+
+        let canvas = self.gl.canvas().unwrap().dyn_into().unwrap();
+        (self.renderer, self.resources) =
+            vello_gpu::WebGlRenderer::new_with(&canvas, settings, self.use_depth_buffer).unwrap();
+    }
+
     /// Render into a texture instead of the drawing buffer.
     pub fn use_texture_target(&mut self) {
         let (width, height) = (self.scene.width(), self.scene.height());
@@ -1263,16 +1299,22 @@ impl Renderer for GpuRenderer {
     }
 
     fn set_glyph_atlas_config(&mut self, glyph_atlas_config: AtlasConfig) {
-        use wasm_bindgen::JsCast;
-
-        let settings =
-            GpuRenderSettings::default().with_memory_settings(vello_gpu::MemorySettings {
+        self.recreate_renderer(GpuRenderSettings::default().with_memory_settings(
+            vello_gpu::MemorySettings {
                 glyph_atlas_config,
                 ..vello_gpu::MemorySettings::default()
-            });
-        let canvas = self.gl.canvas().unwrap().dyn_into().unwrap();
-        (self.renderer, self.resources) =
-            vello_gpu::WebGlRenderer::new_with(&canvas, settings, self.use_depth_buffer).unwrap();
+            },
+        ));
+    }
+
+    fn set_glyph_maintenance(&mut self, glyph_maintenance: GlyphMaintenance) {
+        self.recreate_renderer(
+            GpuRenderSettings::default().with_glyph_maintenance(glyph_maintenance),
+        );
+    }
+
+    fn maintain_glyphs(&mut self) {
+        self.resources.maintain_glyphs();
     }
 
     fn set_target_init(&mut self, target_init: GpuTargetInit<'static>) {
