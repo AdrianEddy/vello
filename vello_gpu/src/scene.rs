@@ -734,6 +734,10 @@ impl Scene {
     }
 
     /// Creates a builder for drawing a run of glyphs that have the same attributes.
+    ///
+    /// Color bitmap glyphs (such as CBDT or sbix emoji) can only be drawn from the glyph atlas.
+    /// Without atlas caching, or when the atlas is full, they are skipped and reported in the
+    /// error that filling or stroking the run returns.
     #[cfg(feature = "text")]
     pub fn glyph_run<'a>(
         &'a mut self,

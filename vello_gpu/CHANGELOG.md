@@ -25,6 +25,10 @@ This release has an [MSRV][] of 1.89.
 - Breaking change: `Scene::reset_and_resize` and `Scene::reset_and_shrink` have been removed in favor of `Scene::reset_with`. (by [@LaurenzV][])
 - The WebGL bootstrap module in `webgl_bootstrap::JS_MODULE` uses computed keys (`["gl"]`) for the property names the renderer reads, so formatters and lint fixes that drop redundant quotes can't expose them to minifiers that rename properties. ([#2086][] by [@grebmeg][])
 
+### Fixed
+
+- A panic in `render` on color bitmap glyphs that were not in the glyph atlas. They are now drawn from the glyph atlas when atlas caching is enabled and they fit in it, and otherwise skipped and reported in the error that filling or stroking the glyph run returns. (by [@AdrianEddy][])
+
 ## [0.4.0][] - 2026-11-11
 
 This release has an [MSRV][] of 1.89.

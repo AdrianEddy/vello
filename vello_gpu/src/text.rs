@@ -10,6 +10,7 @@
 //! GPU renderer owns atlas textures and receives pixel data through the
 //! pending-upload queue.
 
+use alloc::sync::Arc;
 use core::ops::RangeInclusive;
 
 use crate::{Resources, Scene};
@@ -26,6 +27,7 @@ use vello_common::kurbo::{Affine, BezPath, Rect};
 use vello_common::multi_atlas::{AtlasConfig, AtlasId};
 use vello_common::paint::{Image, ImageSource, PaintType};
 use vello_common::peniko;
+use vello_common::pixmap::Pixmap;
 
 /// Glyph atlas cache for the GPU renderer.
 #[derive(Debug)]
@@ -357,6 +359,12 @@ impl glifo::GlyphRenderer for Scene {
     #[inline]
     fn current_paint(&self) -> &PaintType {
         self.paint()
+    }
+
+    #[inline]
+    fn uncached_bitmap_image_source(&self, _pixmap: Arc<Pixmap>) -> Option<ImageSource> {
+        // Images can only be sampled from the glyph atlas or from external textures.
+        None
     }
 
     #[inline]
