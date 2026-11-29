@@ -4,7 +4,7 @@
 //! The clear pass.
 
 use crate::render::wgpu::RenderTargetConfig;
-use crate::render::wgpu::passes::RendererContext;
+use crate::render::wgpu::passes::{RendererContext, draw_quads};
 use crate::{ClearSettings, render::common::GpuClearInstance, target::DrawPassTarget};
 use alloc::vec::Vec;
 use vello_common::color::{AlphaColor, Srgb};
@@ -120,18 +120,13 @@ impl RendererContext<'_> {
     pub(crate) fn clear_pass_inner(&mut self, target: DrawPassTarget, settings: ClearSettings<'_>) {
         let color = settings.clear_color();
 
-        let view = match target {
-            DrawPassTarget::Root(_) => self.view,
-            DrawPassTarget::Layer(target) => self.resources.layer_view(target),
+        let (view, scissors) = match target {
+            DrawPassTarget::Root(_) => (self.view, self.root_scissors),
+            DrawPassTarget::Layer(target) => (self.resources.layer_view(target), None),
         };
-        let rects = match settings {
-            ClearSettings::Viewport { .. } => {
-                Self::clear_full_target(self.encoder, view, clear_color(color));
-
-                return;
-            }
-            ClearSettings::Rects { rects, .. } => rects,
-        };
+        if scissors.is_some_and(<[RectU16]>::is_empty) {
+            return;
+        }
 
         let (target_size, pipeline) = match target {
             DrawPassTarget::Root(_) => (
@@ -159,6 +154,10 @@ impl RendererContext<'_> {
             rects.iter().copied(),
             &mut self.scratch_buffers.clear_instances,
         let bounds = RectU16::new(0, 0, target_size[0], target_size[1]);
+        let rects = match settings {
+            ClearSettings::Viewport { .. } => core::slice::from_ref(&bounds),
+            ClearSettings::Rects { rects, .. } => rects,
+        };
         let target_size = target_size.map(u32::from);
         let color = color.premultiply().components;
         self.scratch_buffers.clear_instances.clear();
@@ -210,6 +209,36 @@ pub(crate) fn clear_rects(
 
     if instances.is_empty() {
         return;
+        let clear_buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Clear Buffer"),
+                contents: bytemuck::cast_slice(&self.scratch_buffers.clear_instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let mut render_pass = self.encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Clear Rects"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        render_pass.set_pipeline(pipeline);
+        render_pass.set_vertex_buffer(0, clear_buffer.slice(..));
+        draw_quads(
+            &mut render_pass,
+            0..u32::try_from(self.scratch_buffers.clear_instances.len()).unwrap(),
+            scissors,
+        );
     }
 
     let clear_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
