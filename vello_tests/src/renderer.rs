@@ -100,6 +100,7 @@ pub trait Renderer: Sized {
     fn reset_and_shrink(&mut self);
     fn set_target_init(&mut self, target_init: GpuTargetInit<'static>);
     fn set_offset(&mut self, offset: (i32, i32));
+    fn set_region(&mut self, region: Option<&'static [RectU16]>);
     fn render(&mut self);
     fn snapshot(&mut self) -> Pixmap;
     fn register_external_texture(&mut self, pixmap: Arc<Pixmap>) -> TextureId;
@@ -115,6 +116,7 @@ pub struct CpuRenderer {
     target: Pixmap,
     target_init: GpuTargetInit<'static>,
     offset: (i32, i32),
+    region: Option<&'static [RectU16]>,
 }
 
 impl Renderer for CpuRenderer {
@@ -137,6 +139,7 @@ impl Renderer for CpuRenderer {
             target: Pixmap::new(width, height),
             target_init: GpuTargetInit::Clear(ClearSettings::default()),
             offset: (0, 0),
+            region: None,
         }
     }
 
@@ -327,19 +330,28 @@ impl Renderer for CpuRenderer {
         self.offset = offset;
     }
 
+    fn set_region(&mut self, region: Option<&'static [RectU16]>) {
+        self.region = region;
+    }
+
     fn render(&mut self) {
+        // Vello CPU cannot confine a render to a region, so we render into a copy of the target
+        // and only copy the region back.
+        let mut copy = self.region.map(|_| self.target.clone());
+        let target = copy.as_mut().unwrap_or(&mut self.target);
+
         let target_init = match self.target_init {
             GpuTargetInit::SrcOver => CpuTargetInit::SrcOver,
             GpuTargetInit::Clear(ClearSettings::Viewport { color }) => CpuTargetInit::Clear(color),
             GpuTargetInit::Clear(ClearSettings::Rects { color, rects }) => {
-                apply_rect_clear(&mut self.target, color, rects);
+                apply_rect_clear(target, color, rects);
 
                 CpuTargetInit::SrcOver
             }
         };
 
         self.ctx.render_with(
-            &mut self.target,
+            &mut *target,
             &mut self.resources,
             RasterizerSettings {
                 render_mode: self.render_mode,
@@ -348,6 +360,10 @@ impl Renderer for CpuRenderer {
                 ..Default::default()
             },
         );
+
+        if let (Some(copy), Some(region)) = (copy, self.region) {
+            copy_rects(&copy, &mut self.target, region);
+        }
     }
 
     fn snapshot(&mut self) -> Pixmap {
@@ -407,6 +423,7 @@ pub struct GpuRenderer {
     next_external_texture_id: u64,
     target_init: GpuTargetInit<'static>,
     offset: (i32, i32),
+    region: Option<&'static [RectU16]>,
     gpu_test_guard: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
@@ -475,6 +492,7 @@ impl GpuRenderer {
             next_external_texture_id: 1,
             target_init: GpuTargetInit::Clear(ClearSettings::default()),
             offset: (0, 0),
+            region: None,
             gpu_test_guard: None,
         }
     }
@@ -505,7 +523,9 @@ impl GpuRenderer {
         texture_id
     }
 
-    fn lock_gpu_test(&mut self) {
+    /// Hold the lock that serializes GPU tests until the next [`Renderer::snapshot`] or until this
+    /// renderer is dropped, for tests that submit work to its device themselves.
+    pub fn lock_gpu_test(&mut self) {
         if self.gpu_test_guard.is_none() {
             self.gpu_test_guard = Some(WGPU_TEST_MUTEX.lock().unwrap());
         }
@@ -708,6 +728,10 @@ impl Renderer for GpuRenderer {
         self.offset = offset;
     }
 
+    fn set_region(&mut self, region: Option<&'static [RectU16]>) {
+        self.region = region;
+    }
+
     fn render(&mut self) {
         // On some platforms using `cargo test` triggers segmentation faults in wgpu when the GPU
         // tests are run in parallel (likely related to the number of device resources being
@@ -736,6 +760,7 @@ impl Renderer for GpuRenderer {
         let mut options = vello_gpu::RenderOptions::default();
         options.target_init = self.target_init;
         options.offset = self.offset;
+        options.region = self.region;
         self.renderer
             .render(
                 &self.scene,
@@ -1253,6 +1278,10 @@ impl Renderer for GpuRenderer {
         self.offset = offset;
     }
 
+    fn set_region(&mut self, region: Option<&'static [RectU16]>) {
+        assert!(region.is_none(), "WebGL always renders the complete target");
+    }
+
     fn render(&mut self) {
         let target = match &self.texture_target {
             Some(texture_target) => texture_target.render_target(),
@@ -1379,5 +1408,25 @@ fn apply_rect_clear(pixmap: &mut Pixmap, color: AlphaColor<Srgb>, rects: &[RectU
 
     if color.a != 255 {
         pixmap.set_may_have_transparency(true);
+    }
+}
+
+fn copy_rects(src: &Pixmap, dst: &mut Pixmap, rects: &[RectU16]) {
+    let width = usize::from(dst.width());
+    let bounds = RectU16::new(0, 0, dst.width(), dst.height());
+
+    for rect in rects
+        .iter()
+        .map(|rect| rect.intersect(bounds))
+        .filter(|rect| !rect.is_empty())
+    {
+        for y in usize::from(rect.y0)..usize::from(rect.y1) {
+            let row = y * width + usize::from(rect.x0)..y * width + usize::from(rect.x1);
+            dst.data_mut()[row.clone()].copy_from_slice(&src.data()[row]);
+        }
+    }
+
+    if src.may_have_transparency() {
+        dst.set_may_have_transparency(true);
     }
 }
