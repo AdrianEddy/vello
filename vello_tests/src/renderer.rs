@@ -505,7 +505,9 @@ impl GpuRenderer {
         texture_id
     }
 
-    fn lock_gpu_test(&mut self) {
+    /// Hold the lock that serializes GPU tests until the next [`Renderer::snapshot`] or until this
+    /// renderer is dropped, for tests that submit work to its device themselves.
+    pub fn lock_gpu_test(&mut self) {
         if self.gpu_test_guard.is_none() {
             self.gpu_test_guard = Some(WGPU_TEST_MUTEX.lock().unwrap());
         }
