@@ -176,11 +176,13 @@ pub(crate) struct RendererContext<'a> {
     pub(crate) root_scissors: Option<&'a [RectU16]>,
 }
 
-/// Draw `instances` of a quad, once under the scissor of each of `scissors` if there are any.
+/// Draw `instances` of a quad, once under the scissor of each of `scissors`, cut to `bounds`, if
+/// there are any.
 pub(crate) fn draw_quads(
     render_pass: &mut wgpu::RenderPass<'_>,
     instances: Range<u32>,
     scissors: Option<&[RectU16]>,
+    bounds: RectU16,
 ) {
     let Some(scissors) = scissors else {
         render_pass.draw(0..4, instances);
@@ -188,6 +190,10 @@ pub(crate) fn draw_quads(
         return;
     };
     for rect in scissors {
+        let rect = rect.intersect(bounds);
+        if rect.is_empty() {
+            continue;
+        }
         render_pass.set_scissor_rect(
             u32::from(rect.x0),
             u32::from(rect.y0),

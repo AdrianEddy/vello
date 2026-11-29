@@ -575,6 +575,7 @@ impl RendererContext<'_> {
                     render_pass,
                     first_instance..first_instance + count,
                     scissors,
+                    self.scene_scissor,
                 );
 
                 return;
@@ -597,6 +598,7 @@ impl RendererContext<'_> {
                     render_pass,
                     first_instance + start..first_instance + end,
                     scissors,
+                    self.scene_scissor,
                 );
             }
         };

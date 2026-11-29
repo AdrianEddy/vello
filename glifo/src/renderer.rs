@@ -23,7 +23,6 @@ use peniko::color::palette::css::BLACK;
 use peniko::color::{AlphaColor, Srgb};
 use peniko::{Extend, ImageQuality, ImageSampler};
 use vello_common::paint::{Image, Tint, TintMode};
-use vello_common::paint::{Image, ImageSource, Tint, TintMode};
 use vello_common::strip_generator::CoverageTransfer;
 
 /// Outcome of a cache-first render attempt.

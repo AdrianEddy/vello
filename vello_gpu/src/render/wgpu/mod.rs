@@ -188,8 +188,6 @@ pub struct Renderer {
     target_format: wgpu::TextureFormat,
     /// The disjoint rectangles of the current render's region.
     region_rects: Vec<RectU16>,
-    #[cfg(feature = "text")]
-    atlas_clear_scratch: Vec<u8>,
 }
 
 impl Renderer {
@@ -249,8 +247,6 @@ impl Renderer {
             scene_preparer,
             target_format: render_target_config.format,
             region_rects: Vec::new(),
-            #[cfg(feature = "text")]
-            atlas_clear_scratch: Vec::new(),
         };
 
         (renderer, resources)
@@ -297,10 +293,6 @@ impl Renderer {
             self.resources.resource_texture_dimension_2d,
         );
         self.region_rects = Vec::new();
-        #[cfg(feature = "text")]
-        {
-            self.atlas_clear_scratch = Vec::new();
-        }
     }
 
     /// Render `scene` into `target`, recording the GPU commands into `encoder`.
@@ -468,11 +460,6 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         self.resources.depth_cleared_this_frame = false;
         self.scene_preparer.gradient_cache.maintain();
-        let visible_scene = RectU16::visible_scene_bounds(
-            SizeU16::from_wh(scene.width(), scene.height()),
-            SizeU16::from_wh(render_size.width, render_size.height),
-            scene_offset,
-        );
         let current_allocations = self.current_allocations();
         let root_scissors = region.map(|rects| {
             let bounds = RectU16::new(0, 0, render_size.width, render_size.height);
@@ -484,7 +471,7 @@ impl Renderer {
             None
         } else {
             RectU16::visible_scene_bounds(
-                scene.recorder.scene_size,
+                SizeU16::from_wh(scene.width(), scene.height()),
                 SizeU16::from_wh(render_size.width, render_size.height),
                 scene_offset,
             )
@@ -603,6 +590,7 @@ impl Renderer {
                         region.y + region.height,
                     )
                 }),
+                None,
                 &mut scratch_buffers.clear_instances,
             );
         }
@@ -637,36 +625,6 @@ impl Renderer {
             .get(atlas_id.as_u32() as usize)
             .unwrap()
     }
-}
-
-#[cfg(feature = "text")]
-fn clear_atlas_region(renderer: &mut Renderer, rect: &PendingClearRect) {
-    // TODO: Can we optimize this more?
-    let byte_count = rect.width as usize * rect.height as usize * 4;
-    renderer.atlas_clear_scratch.resize(byte_count, 0);
-    renderer.queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: renderer.atlas_texture(AtlasId::new(rect.page_index)),
-            mip_level: 0,
-            origin: wgpu::Origin3d {
-                x: rect.x as u32,
-                y: rect.y as u32,
-                z: 0,
-            },
-            aspect: wgpu::TextureAspect::All,
-        },
-        &renderer.atlas_clear_scratch[..byte_count],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(rect.width as u32 * 4),
-            rows_per_image: None,
-        },
-        Extent3d {
-            width: rect.width as u32,
-            height: rect.height as u32,
-            depth_or_array_layers: 1,
-        },
-    );
 }
 
 #[cfg(test)]
