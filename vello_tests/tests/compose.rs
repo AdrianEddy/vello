@@ -499,3 +499,35 @@ fn compose_clear_empty_filter_layer(ctx: &mut impl Renderer) {
     ctx.pop_layer();
     ctx.pop_layer();
 }
+
+/// Draw a blend layer whose clip covers none of the visible part of its clip's bounding box.
+fn clipped_blend_outside_visible_part(ctx: &mut impl Renderer, blend_mode: BlendMode) {
+    ctx.set_paint(BLUE);
+    ctx.fill_rect(&Rect::new(0.0, 0.0, 100.0, 100.0));
+    // Rows below y = 64 of the circle end at x = 58.
+    let clip = Circle::new((40.0, 40.0), 30.0).to_path(0.1);
+    ctx.push_layer(Some(&clip), Some(blend_mode), None, None, None);
+    ctx.set_paint(RED);
+    ctx.fill_rect(&Rect::new(10.0, 10.0, 90.0, 90.0));
+    ctx.pop_layer();
+}
+
+#[vello_test]
+fn compose_clipped_blend_outside_parent_clip_multiply(ctx: &mut impl Renderer) {
+    ctx.push_clip_layer(&Rect::new(64.0, 64.0, 96.0, 96.0).to_path(0.1));
+    clipped_blend_outside_visible_part(ctx, BlendMode::new(Mix::Multiply, Compose::SrcOver));
+    ctx.pop_layer();
+}
+
+#[vello_test]
+fn compose_clipped_blend_outside_parent_clip_clear(ctx: &mut impl Renderer) {
+    ctx.push_clip_layer(&Rect::new(64.0, 64.0, 96.0, 96.0).to_path(0.1));
+    clipped_blend_outside_visible_part(ctx, BlendMode::new(Mix::Normal, Compose::Clear));
+    ctx.pop_layer();
+}
+
+#[vello_test]
+fn compose_clipped_blend_outside_offset_target(ctx: &mut impl Renderer) {
+    ctx.set_offset((-64, -64));
+    clipped_blend_outside_visible_part(ctx, BlendMode::new(Mix::Multiply, Compose::SrcOver));
+}
