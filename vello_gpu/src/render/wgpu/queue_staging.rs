@@ -1,0 +1,1353 @@
+// Copyright 2026 the Vello Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Staging of uploads through the queue, for the browser's WebGPU backend.
+
+// The wgpu renderer already needs wgpu's `std` feature (for `wgpu::util::StagingBelt`), so `std`'s
+// `Mutex` brings no new requirement.
+extern crate std;
+
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::num::NonZeroU64;
+use std::sync::{Mutex, PoisonError};
+use wgpu::{Buffer, BufferDescriptor, COPY_BUFFER_ALIGNMENT, CommandEncoder, Device, Queue};
+
+/// Staging through the queue, for the browser's WebGPU backend.
+///
+/// There, mapping a buffer goes through JavaScript, and a mapped staging belt unmaps each of its
+/// chunks before every submit and maps it again (`mapAsync`) after it. Here an upload's bytes are
+/// written into a range of a plain `COPY_SRC | COPY_DST` chunk with `queue.write_buffer`, and the
+/// copy out of that range is recorded on the render's encoder as with the belt, so it keeps its
+/// place among the encoder's other commands. Nothing is mapped.
+///
+/// An upload of one slice is written straight from the caller's bytes; an upload of several is
+/// gathered into a scratch buffer kept across uploads, and written with one call. (The browser
+/// backend's `write_buffer_with` would allocate a zeroed buffer for every upload, which the caller
+/// then copies into.)
+///
+/// The ordering that makes this correct: `writeBuffer` and `submit` run their steps on the queue
+/// timeline in the order they are called, so a range written before a submit holds its bytes when
+/// that submit's copy reads it. A byte range is handed out once until its chunk is reset, and a
+/// chunk is reset only when no encoder that read it can still run: [`finish`](Self::finish)
+/// registers one `on_submitted_work_done` callback per render that staged anything, on that
+/// render's encoder, and the callback gives the render's chunks back once its work is done. If
+/// the encoder, or the command buffer finished from it, is dropped without being submitted, the
+/// callback is dropped unrun and gives the chunks back then. Later renders keep writing into the
+/// unused tail of a chunk that earlier ones still read, so a burst of small renders shares chunks.
+///
+/// Each render starts by taking back what was given back ([`begin_render`](Self::begin_render)),
+/// before anything that can fail, so idle chunks are trimmed to their cap even when the render fits
+/// in the tail chunk or fails. After the last render, and while renders stage nothing, the staging
+/// keeps its chunks until the renderer is dropped or reset, as the mapped belt keeps its free
+/// chunks.
+#[derive(Debug)]
+pub(crate) struct QueueStaging {
+    device: Device,
+    queue: Queue,
+    ring: ChunkRing<Buffer>,
+    /// Gathers the slices of an upload of several. Cleared, not freed, between uploads; freed with
+    /// the renderer's resources in `reset_and_shrink`.
+    scratch: Vec<u8>,
+}
+
+impl QueueStaging {
+    pub(crate) fn new(device: &Device, queue: &Queue) -> Self {
+        Self::with_chunk_size(device, queue, 1 << 16)
+    }
+
+    /// Staging whose new chunks are at least `chunk_size` bytes large.
+    pub(crate) fn with_chunk_size(device: &Device, queue: &Queue, chunk_size: u64) -> Self {
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            ring: ChunkRing::new(chunk_size),
+            scratch: Vec::new(),
+        }
+    }
+
+    /// Makes new chunks at least `chunk_size` bytes large.
+    pub(crate) fn grow_chunk_size(&mut self, chunk_size: u64) {
+        self.ring.chunk_size = self.ring.chunk_size.max(chunk_size);
+    }
+
+    /// Starts a render: takes back the chunks that closed renders gave back, which resets the ones
+    /// no render reads any more and drops idle ones beyond the cap. Returns how many given-back
+    /// entries that was; with none, this is one lock of an empty list.
+    pub(crate) fn begin_render(&mut self) -> usize {
+        self.ring.reclaim()
+    }
+
+    /// Writes `slices`, back to back, into a range of `size` bytes at an offset aligned to
+    /// `alignment`, and returns the range's chunk and offset, and the slices' total length.
+    ///
+    /// `size` is a multiple of [`COPY_BUFFER_ALIGNMENT`] at least that total, and `alignment` a
+    /// multiple of it: the writes are padded to it.
+    pub(crate) fn write<'a>(
+        &mut self,
+        size: NonZeroU64,
+        alignment: u64,
+        slices: impl IntoIterator<Item = &'a [u8]>,
+    ) -> (Buffer, u64, usize) {
+        let device = &self.device;
+        let new_chunk = |chunk_size: u64| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some("Upload Staging Chunk"),
+                size: chunk_size.next_multiple_of(COPY_BUFFER_ALIGNMENT),
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let (chunk, offset) = self.ring.allocate(size.get(), alignment, new_chunk);
+        let mut slices = slices.into_iter().filter(|slice| !slice.is_empty());
+        let len = match (slices.next(), slices.next()) {
+            (None, _) => 0,
+            (Some(slice), None) => {
+                self.write_slice(&chunk, offset, slice);
+                slice.len()
+            }
+            (Some(first), Some(second)) => {
+                self.scratch.clear();
+                self.scratch.extend_from_slice(first);
+                self.scratch.extend_from_slice(second);
+                for slice in slices {
+                    self.scratch.extend_from_slice(slice);
+                }
+                let len = self.scratch.len();
+                self.scratch
+                    .resize(len.next_multiple_of(COPY_BUFFER_ALIGNMENT as usize), 0);
+                self.queue.write_buffer(&chunk, offset, &self.scratch);
+                len
+            }
+        };
+        debug_assert!(len as u64 <= size.get(), "{len} bytes staged in {size}");
+        (chunk, offset, len)
+    }
+
+    /// Writes `slice` at `offset` of `chunk`: the part of a length that is a multiple of
+    /// [`COPY_BUFFER_ALIGNMENT`] straight from it, and the rest padded with zeros.
+    fn write_slice(&self, chunk: &Buffer, offset: u64, slice: &[u8]) {
+        let aligned = slice.len() - slice.len() % COPY_BUFFER_ALIGNMENT as usize;
+        if aligned > 0 {
+            self.queue.write_buffer(chunk, offset, &slice[..aligned]);
+        }
+        let tail = &slice[aligned..];
+        if !tail.is_empty() {
+            let mut padded = [0; COPY_BUFFER_ALIGNMENT as usize];
+            padded[..tail.len()].copy_from_slice(tail);
+            self.queue
+                .write_buffer(chunk, offset + aligned as u64, &padded);
+        }
+    }
+
+    /// Ends the render recorded into `encoder`: its chunks are given back once the encoder's work
+    /// is done, or once the encoder is dropped without being submitted.
+    pub(crate) fn finish(&mut self, encoder: &CommandEncoder) {
+        if let Some(read) = self.ring.close() {
+            encoder.on_submitted_work_done(move || drop(read));
+        }
+    }
+}
+
+/// Ranges of reusable chunks, for [`QueueStaging`]. Generic over the chunk, so that the
+/// bookkeeping can be checked without a device.
+///
+/// Each chunk counts the closed renders that read it and have not given it back. A chunk that no
+/// render reads and the current render does not write into is idle: it is reset, and kept for
+/// reuse while the idle chunks stay within the cap, else destroyed. The cap is twice the chunk size,
+/// or a high-water mark of the bytes in use when more. Only a taking-back that takes something back
+/// moves the mark: it lowers it by a 32nd, but not below the bytes in use before it releases
+/// anything, which include every chunk of the renders it takes back. That is about once a frame,
+/// however many renders the frame has, since the renders of a frame are given back together. So a
+/// renderer that renders many times between completions keeps the chunks its frames use, and the
+/// chunks of a past burst go a few each frame. While renders take nothing back, as when every render
+/// fails or stages nothing, the mark stays.
+///
+/// Dropping the ring destroys the chunks that no render reads or writes into. A chunk that a render
+/// still reads is left to be freed with the last handle to it, which on the browser's backend is
+/// when it is garbage-collected.
+#[derive(Debug)]
+struct ChunkRing<C: Chunk> {
+    /// Every chunk, by slot. `None` marks the slot of a dropped chunk.
+    slots: Vec<Option<Slot<C>>>,
+    /// Slots of dropped chunks, for new chunks.
+    vacant: Vec<usize>,
+    /// The chunk that new ranges come from while it has room.
+    tail: Option<usize>,
+    /// Idle chunks other than the tail.
+    idle: Vec<usize>,
+    /// The bytes of the chunks in `idle`.
+    idle_bytes: u64,
+    /// The chunks that the current render writes into.
+    open: Vec<usize>,
+    /// The slots that closed renders gave back, one entry per render and chunk.
+    returned: Arc<Mutex<Vec<usize>>>,
+    /// The entries of `returned` being processed; kept to reuse its allocation.
+    reclaiming: Vec<usize>,
+    /// The size of a new chunk; an upload larger than this gets a chunk of its own size.
+    chunk_size: u64,
+    /// The bytes of every chunk.
+    total_bytes: u64,
+    /// The decaying high-water mark of the bytes in use; see the type's docs.
+    high_water: u64,
+}
+
+#[derive(Debug)]
+struct Slot<C> {
+    chunk: C,
+    size: u64,
+    /// The end of the part handed out since the chunk was last reset.
+    used: u64,
+    /// The closed renders that read this chunk and have not given it back.
+    readers: u32,
+    /// Whether the current render writes into this chunk.
+    open: bool,
+}
+
+/// The chunks that one closed render read: dropping it gives them back to their ring.
+#[derive(Debug)]
+struct ReadChunks {
+    slots: Vec<usize>,
+    returned: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Drop for ReadChunks {
+    fn drop(&mut self) {
+        self.returned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .append(&mut self.slots);
+    }
+}
+
+/// A chunk of a [`ChunkRing`].
+trait Chunk: Clone {
+    /// Frees the chunk's memory now. Called only on a chunk that no render reads.
+    fn destroy(&self);
+}
+
+impl Chunk for Buffer {
+    fn destroy(&self) {
+        // The inherent `Buffer::destroy`. On the browser's backend, dropping the last handle does not
+        // free a buffer; it waits for garbage collection.
+        self.destroy();
+    }
+}
+
+impl<C: Chunk> ChunkRing<C> {
+    fn new(chunk_size: u64) -> Self {
+        Self {
+            slots: Vec::new(),
+            vacant: Vec::new(),
+            tail: None,
+            idle: Vec::new(),
+            idle_bytes: 0,
+            open: Vec::new(),
+            returned: Arc::new(Mutex::new(Vec::new())),
+            reclaiming: Vec::new(),
+            chunk_size,
+            total_bytes: 0,
+            high_water: 0,
+        }
+    }
+
+    fn slot(&self, index: usize) -> &Slot<C> {
+        self.slots[index].as_ref().expect("a live chunk")
+    }
+
+    fn slot_mut(&mut self, index: usize) -> &mut Slot<C> {
+        self.slots[index].as_mut().expect("a live chunk")
+    }
+
+    /// A range of `size` bytes at an offset aligned to `alignment`: in the tail chunk's unused
+    /// part; else, after taking back what closed renders gave back, in the reset tail, an idle
+    /// chunk large enough, or a new chunk of `chunk_size` or `size` bytes (the larger), made by
+    /// `new_chunk`.
+    fn allocate(
+        &mut self,
+        size: u64,
+        alignment: u64,
+        new_chunk: impl FnOnce(u64) -> C,
+    ) -> (C, u64) {
+        let fits = |ring: &Self, index: usize| {
+            let slot = ring.slot(index);
+            slot.used.next_multiple_of(alignment) + size <= slot.size
+        };
+        let mut tail = self.tail.filter(|&index| fits(self, index));
+        if tail.is_none() {
+            self.reclaim();
+            tail = self.tail.filter(|&index| fits(self, index));
+        }
+        let index = match tail {
+            Some(index) => index,
+            None => {
+                let index = match self.idle.iter().position(|&i| self.slot(i).size >= size) {
+                    Some(at) => {
+                        let index = self.idle.swap_remove(at);
+                        self.idle_bytes -= self.slot(index).size;
+                        index
+                    }
+                    None => {
+                        let chunk_size = self.chunk_size.max(size);
+                        self.insert(new_chunk(chunk_size), chunk_size)
+                    }
+                };
+                if let Some(previous) = self.tail.replace(index) {
+                    let slot = self.slot(previous);
+                    if slot.readers == 0 && !slot.open {
+                        self.release(previous);
+                        self.trim_idle();
+                    }
+                }
+                index
+            }
+        };
+        let slot = self.slot_mut(index);
+        let offset = slot.used.next_multiple_of(alignment);
+        slot.used = offset + size;
+        let chunk = slot.chunk.clone();
+        if !slot.open {
+            slot.open = true;
+            self.open.push(index);
+        }
+        (chunk, offset)
+    }
+
+    fn insert(&mut self, chunk: C, size: u64) -> usize {
+        self.total_bytes += size;
+        let slot = Some(Slot {
+            chunk,
+            size,
+            used: 0,
+            readers: 0,
+            open: false,
+        });
+        match self.vacant.pop() {
+            Some(index) => {
+                self.slots[index] = slot;
+                index
+            }
+            None => {
+                self.slots.push(slot);
+                self.slots.len() - 1
+            }
+        }
+    }
+
+    /// Closes the current render's chunks: they stay read until the returned value is dropped.
+    /// `None` if the render staged nothing.
+    fn close(&mut self) -> Option<ReadChunks> {
+        if self.open.is_empty() {
+            return None;
+        }
+        for &index in &self.open {
+            let slot = self.slots[index].as_mut().expect("a live chunk");
+            slot.open = false;
+            slot.readers += 1;
+        }
+        Some(ReadChunks {
+            slots: core::mem::take(&mut self.open),
+            returned: self.returned.clone(),
+        })
+    }
+
+    /// Takes back the chunks that closed renders gave back, and returns how many entries that
+    /// was. Only the given-back entries are visited.
+    fn reclaim(&mut self) -> usize {
+        core::mem::swap(
+            &mut *self.returned.lock().unwrap_or_else(PoisonError::into_inner),
+            &mut self.reclaiming,
+        );
+        let mut reclaiming = core::mem::take(&mut self.reclaiming);
+        let count = reclaiming.len();
+        if count > 0 {
+            // The bytes in use: every chunk but the idle ones, before anything given back is
+            // released.
+            let in_use = self.total_bytes - self.idle_bytes;
+            self.high_water = in_use.max(self.high_water - self.high_water / 32);
+        }
+        for index in reclaiming.drain(..) {
+            let slot = self.slot_mut(index);
+            slot.readers -= 1;
+            if slot.readers == 0 && !slot.open {
+                self.release(index);
+            }
+        }
+        self.reclaiming = reclaiming;
+        self.trim_idle();
+        count
+    }
+
+    /// Resets an idle chunk: the tail stays the tail, and another chunk is kept for reuse, until
+    /// [`trim_idle`](Self::trim_idle).
+    fn release(&mut self, index: usize) {
+        self.slot_mut(index).used = 0;
+        if self.tail == Some(index) {
+            return;
+        }
+        self.idle.push(index);
+        self.idle_bytes += self.slot(index).size;
+    }
+
+    /// The most bytes of idle chunks kept for reuse; see the type's docs.
+    fn idle_cap(&self) -> u64 {
+        (2 * self.chunk_size).max(self.high_water)
+    }
+
+    /// Destroys idle chunks until they fit in the cap, the last released first.
+    fn trim_idle(&mut self) {
+        while self.idle_bytes > self.idle_cap() {
+            let index = self
+                .idle
+                .pop()
+                .expect("idle bytes are those of idle chunks");
+            let slot = self.slots[index].take().expect("a live chunk");
+            slot.chunk.destroy();
+            self.idle_bytes -= slot.size;
+            self.total_bytes -= slot.size;
+            self.vacant.push(index);
+        }
+    }
+}
+
+impl<C: Chunk> Drop for ChunkRing<C> {
+    /// Destroys the chunks that no render reads or writes into; see the type's docs.
+    fn drop(&mut self) {
+        self.reclaim();
+        for slot in self.slots.iter().flatten() {
+            if slot.readers == 0 && !slot.open {
+                slot.chunk.destroy();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Chunk, ChunkRing, QueueStaging};
+    use crate::render::wgpu::resources::UploadStagingBelt;
+    use crate::render::wgpu::test_device::device;
+    use crate::{
+        RenderError, RenderOptions, RenderTarget, RenderTargetConfig, Renderer, Resources, Scene,
+        TextureBindings,
+    };
+    use alloc::rc::Rc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use core::cell::RefCell;
+    use core::num::NonZeroU64;
+    use vello_common::TextureId;
+    use vello_common::color::palette::css::{BLUE, RED};
+    use vello_common::color::{AlphaColor, Srgb};
+    use vello_common::kurbo::Rect;
+    use vello_common::paint::{Image, ImageSource, TextureRegion};
+    use vello_common::peniko::ImageSampler;
+    use wgpu::{Buffer, COPY_BUFFER_ALIGNMENT, CommandEncoder, Device, Queue};
+
+    /// A chunk id; destroying the chunk records its id.
+    #[derive(Clone, Debug)]
+    struct Id {
+        id: u32,
+        destroyed: Rc<RefCell<Vec<u32>>>,
+    }
+
+    impl Chunk for Id {
+        fn destroy(&self) {
+            self.destroyed.borrow_mut().push(self.id);
+        }
+    }
+
+    /// A ring over chunk ids, recording the size each new chunk was made with, and the chunks
+    /// destroyed.
+    struct Ring {
+        ring: ChunkRing<Id>,
+        made: Vec<u64>,
+        destroyed: Rc<RefCell<Vec<u32>>>,
+    }
+
+    impl Ring {
+        fn new(chunk_size: u64) -> Self {
+            Self {
+                ring: ChunkRing::new(chunk_size),
+                made: Vec::new(),
+                destroyed: Rc::default(),
+            }
+        }
+
+        fn allocate(&mut self, size: u64, alignment: u64) -> (u32, u64) {
+            let made = &mut self.made;
+            let destroyed = &self.destroyed;
+            let (chunk, offset) = self.ring.allocate(size, alignment, |chunk_size| {
+                made.push(chunk_size);
+                Id {
+                    id: (made.len() - 1) as u32,
+                    destroyed: destroyed.clone(),
+                }
+            });
+            (chunk.id, offset)
+        }
+
+        /// The bytes of the chunks the ring still holds.
+        fn held_bytes(&self) -> u64 {
+            self.ring.slots.iter().flatten().map(|slot| slot.size).sum()
+        }
+
+        /// Asserts that every chunk made is either held or was destroyed, once.
+        fn assert_let_go_of_chunks_destroyed_once(&self) {
+            let mut chunks = self.destroyed.borrow().clone();
+            chunks.extend(self.ring.slots.iter().flatten().map(|slot| slot.chunk.id));
+            chunks.sort_unstable();
+            assert!(
+                chunks.iter().copied().eq(0..self.made.len() as u32),
+                "destroyed {:?}, made {}",
+                self.destroyed.borrow(),
+                self.made.len()
+            );
+        }
+    }
+
+    #[test]
+    fn ranges_of_one_render_are_aligned_in_bounds_and_disjoint() {
+        let mut ring = Ring::new(64);
+        let mut ranges = Vec::new();
+        for (i, size) in [3_u64, 5, 8, 40, 1, 64, 17, 100, 4].into_iter().enumerate() {
+            let alignment = if i % 2 == 0 { 4 } else { 16 };
+            let (chunk, offset) = ring.allocate(size, alignment);
+            assert_eq!(offset % alignment, 0);
+            assert!(offset + size <= ring.made[chunk as usize]);
+            ranges.push((chunk, offset, offset + size));
+        }
+        for (i, a) in ranges.iter().enumerate() {
+            for b in &ranges[i + 1..] {
+                assert!(
+                    a.0 != b.0 || a.2 <= b.1 || b.2 <= a.1,
+                    "{a:?} overlaps {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_chunk_is_reset_only_once_every_render_that_read_it_gave_it_back() {
+        let mut ring = Ring::new(64);
+        let (a, a_offset) = ring.allocate(16, 4);
+        let read_a = ring.ring.close().unwrap();
+        let (b, b_offset) = ring.allocate(16, 4);
+        let read_b = ring.ring.close().unwrap();
+        // Later renders write after the earlier ones' ranges, in the same chunk.
+        assert_eq!((a, b), (0, 0));
+        assert_eq!((a_offset, b_offset), (0, 16));
+        // The second render is done first: the chunk is still read by the first.
+        drop(read_b);
+        let (c, c_offset) = ring.allocate(32, 4);
+        assert_eq!((c, c_offset), (0, 32));
+        let read_c = ring.ring.close().unwrap();
+        drop(read_c);
+        // Full, and still read: a new chunk.
+        let (d, _) = ring.allocate(16, 4);
+        assert_eq!(d, 1);
+        drop(ring.ring.close());
+        // Once the first render is done too, the chunk is reset and kept for reuse.
+        drop(read_a);
+        assert_eq!(ring.ring.reclaim(), 2);
+        assert_eq!(ring.ring.idle, [0]);
+        assert_eq!(ring.ring.slot(0).used, 0);
+        assert_eq!(ring.made.len(), 2);
+    }
+
+    #[test]
+    fn a_chunk_of_a_render_dropped_unsubmitted_is_used_again() {
+        let mut ring = Ring::new(64);
+        let (first, _) = ring.allocate(64, 4);
+        // An encoder dropped without being submitted drops its callback, and the chunks with it.
+        drop(ring.ring.close().unwrap());
+        let (second, offset) = ring.allocate(48, 4);
+        assert_eq!((second, offset), (first, 0));
+        assert_eq!(ring.made.len(), 1);
+    }
+
+    #[test]
+    fn a_burst_of_renders_shares_chunks_and_decays_to_the_steady_cap() {
+        const CHUNK: u64 = 64;
+        let mut ring = Ring::new(CHUNK);
+        // 1 000 small renders before any completes: they share chunks.
+        let mut pending: Vec<_> = (0..1000)
+            .map(|_| {
+                ring.allocate(8, 4);
+                ring.ring.close().unwrap()
+            })
+            .collect();
+        let burst = 1000 * 8 / CHUNK as usize;
+        assert_eq!(ring.made.len(), burst);
+        // While nothing is given back, taking back visits nothing.
+        assert_eq!(ring.ring.reclaim(), 0);
+        // Taking back visits the given-back entries only.
+        let done: Vec<_> = pending.drain(..500).collect();
+        drop(done);
+        assert_eq!(ring.ring.reclaim(), 500);
+        drop(pending);
+        assert_eq!(ring.ring.reclaim(), 500);
+        // Right after the burst, most of its chunks are kept for reuse.
+        assert!(
+            ring.ring.idle.len() > burst / 2,
+            "{} idle",
+            ring.ring.idle.len()
+        );
+        // Frames of one small render each, started as the renderer starts one, and done before the
+        // next: the mark decays once a frame, and the chunks of the burst go, down to the tail and
+        // two chunk sizes of idle chunks.
+        for _ in 0..400 {
+            ring.ring.reclaim();
+            ring.allocate(8, 4);
+            drop(ring.ring.close());
+        }
+        assert_eq!(ring.ring.idle_bytes, 2 * CHUNK);
+        assert_eq!(ring.held_bytes(), 3 * CHUNK);
+        assert_eq!(ring.made.len(), burst, "no new chunks");
+        assert_eq!(ring.destroyed.borrow().len(), burst - 3);
+        ring.assert_let_go_of_chunks_destroyed_once();
+    }
+
+    /// Frames of `renders` renders of half a chunk each, each started as the renderer starts one,
+    /// and every frame's work done before the next frame. Returns how many chunks were made by the
+    /// end of the second frame, and by the end.
+    fn chunks_made(renders: usize, frames: usize) -> (usize, usize) {
+        let mut ring = Ring::new(64);
+        let mut warm = 0;
+        for frame in 0..frames {
+            let pending: Vec<_> = (0..renders)
+                .map(|_| {
+                    ring.ring.reclaim();
+                    ring.allocate(32, 4);
+                    ring.ring.close().unwrap()
+                })
+                .collect();
+            drop(pending);
+            if frame == 1 {
+                warm = ring.made.len();
+            }
+        }
+        (warm, ring.made.len())
+    }
+
+    #[test]
+    fn frames_of_many_renders_make_no_chunks_after_warm_up() {
+        for renders in [7, 20, 25, 64, 100] {
+            let (warm, end) = chunks_made(renders, 100);
+            assert_eq!(end, warm, "{renders} renders a frame");
+        }
+    }
+
+    /// Fable 5.2's case: a render still writing into a chunk when the last earlier render that read
+    /// it gives it back.
+    #[test]
+    fn a_chunk_given_back_while_the_current_render_writes_into_it_is_not_reset() {
+        let mut ring = Ring::new(64);
+        assert_eq!(ring.allocate(16, 4), (0, 0));
+        let read_a = ring.ring.close().unwrap();
+        // B shares A's chunk, and is still open.
+        assert_eq!(ring.allocate(16, 4), (0, 16));
+        drop(read_a);
+        // B's next range does not fit the tail: taking back must not reset the chunk B wrote into.
+        let (chunk, offset) = ring.allocate(48, 4);
+        assert!(
+            chunk != 0 || offset >= 32,
+            "B's second range {chunk}@{offset} overlaps its first, 0@16..32"
+        );
+    }
+
+    #[test]
+    fn an_upload_larger_than_a_chunk_gets_a_chunk_of_its_size() {
+        let mut ring = Ring::new(64);
+        let (small, _) = ring.allocate(16, 4);
+        drop(ring.ring.close().unwrap());
+        let (large, offset) = ring.allocate(200, 4);
+        assert_ne!(large, small);
+        assert_eq!((offset, ring.made[large as usize]), (0, 200));
+        // With the large chunk full, the next upload takes the idle small one.
+        let (next, next_offset) = ring.allocate(16, 4);
+        assert_eq!((next, next_offset), (small, 0));
+        assert_eq!(ring.made.len(), 2);
+    }
+
+    #[test]
+    fn a_range_that_fits_only_unaligned_goes_to_another_chunk() {
+        let mut ring = Ring::new(64);
+        assert_eq!(ring.allocate(53, 1), (0, 0));
+        // 8 bytes would fit at 53, but not at 64, the next multiple of 16.
+        assert_eq!(ring.allocate(8, 16), (1, 0));
+    }
+
+    #[test]
+    fn closing_with_nothing_open_gives_nothing() {
+        let mut ring = Ring::new(64);
+        assert!(ring.ring.close().is_none());
+    }
+
+    #[test]
+    fn dropping_the_ring_destroys_the_chunks_no_render_reads() {
+        let mut ring = Ring::new(64);
+        // Four renders of a chunk each. The first and third are done, the second still reads its
+        // chunk, and the fourth still writes into its own.
+        let [first, second, third] = [0, 1, 2].map(|chunk| {
+            assert_eq!(ring.allocate(64, 4), (chunk, 0));
+            ring.ring.close().unwrap()
+        });
+        assert_eq!(ring.allocate(64, 4), (3, 0));
+        // The third's chunk is idle; the first's is given back, not yet taken back.
+        drop(third);
+        ring.ring.reclaim();
+        assert_eq!(ring.ring.idle, [2]);
+        drop(first);
+        let destroyed = ring.destroyed.clone();
+        drop(ring);
+        assert_eq!(*destroyed.borrow(), [0, 2]);
+        drop(second);
+        assert_eq!(
+            *destroyed.borrow(),
+            [0, 2],
+            "nothing after the ring is gone"
+        );
+    }
+
+    const SIZE: u64 = 16;
+
+    fn target(device: &Device) -> Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: SIZE,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Records a render's upload of `len` bytes of `byte` into `target`, as the renderer does, and
+    /// ends the render.
+    fn render(
+        staging: &mut QueueStaging,
+        encoder: &mut CommandEncoder,
+        target: &Buffer,
+        byte: u8,
+        len: u64,
+    ) -> (Buffer, u64) {
+        let bytes = vec![byte; len as usize];
+        let (chunk, offset, _) = staging.write(
+            NonZeroU64::new(len).unwrap(),
+            COPY_BUFFER_ALIGNMENT,
+            [&bytes[..]],
+        );
+        encoder.copy_buffer_to_buffer(&chunk, offset, target, 0, SIZE.min(len));
+        staging.finish(encoder);
+        (chunk, offset)
+    }
+
+    fn encoder(device: &Device) -> CommandEncoder {
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
+    }
+
+    /// The first byte of each target.
+    fn read(device: &Device, queue: &Queue, targets: &[&Buffer]) -> Vec<u8> {
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: SIZE * targets.len() as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = encoder(device);
+        for (i, target) in targets.iter().enumerate() {
+            encoder.copy_buffer_to_buffer(target, 0, &readback, SIZE * i as u64, SIZE);
+        }
+        queue.submit([encoder.finish()]);
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let bytes = readback.slice(..).get_mapped_range().unwrap();
+        bytes
+            .chunks(SIZE as usize)
+            .map(|target| target[0])
+            .collect()
+    }
+
+    #[test]
+    fn a_pending_renders_range_outlives_a_later_renders_completion() {
+        let (device, queue, _gpu) = device();
+        let mut staging = QueueStaging::new(&device, &queue);
+        staging.ring.chunk_size = SIZE;
+        let targets = [target(&device), target(&device), target(&device)];
+        // A fills its own chunk and is not submitted yet.
+        let mut a = encoder(&device);
+        render(&mut staging, &mut a, &targets[0], 0xa1, 2 * SIZE);
+        let a = a.finish();
+        // B gets another chunk, and its work is done.
+        let mut b = encoder(&device);
+        render(&mut staging, &mut b, &targets[1], 0xb2, SIZE);
+        queue.submit([b.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        // C needs as much as A's chunk holds: B's chunk is too small, and A's is still read.
+        let mut c = encoder(&device);
+        render(&mut staging, &mut c, &targets[2], 0xc3, 2 * SIZE);
+        queue.submit([a]);
+        queue.submit([c.finish()]);
+        assert_eq!(
+            read(&device, &queue, &[&targets[0], &targets[1], &targets[2]]),
+            [0xa1, 0xb2, 0xc3]
+        );
+    }
+
+    /// Staging whose chunks hold exactly two renders of [`SIZE`] bytes, with renders A and B
+    /// recorded into one chunk, each on its own encoder.
+    fn two_renders_sharing_a_chunk(
+        device: &Device,
+        queue: &Queue,
+        targets: &[Buffer; 3],
+    ) -> (QueueStaging, CommandEncoder, CommandEncoder) {
+        let mut staging = QueueStaging::with_chunk_size(device, queue, 2 * SIZE);
+        let mut a = encoder(device);
+        let (a_chunk, a_offset) = render(&mut staging, &mut a, &targets[0], 0xa1, SIZE);
+        let mut b = encoder(device);
+        let (b_chunk, b_offset) = render(&mut staging, &mut b, &targets[1], 0xb2, SIZE);
+        assert_eq!(a_chunk, b_chunk, "A and B share a chunk");
+        assert_eq!((a_offset, b_offset), (0, SIZE));
+        (staging, a, b)
+    }
+
+    /// Render C fills a chunk of its own: the shared chunk, if it was reset too early.
+    fn render_c(device: &Device, staging: &mut QueueStaging, target: &Buffer) -> CommandEncoder {
+        let mut c = encoder(device);
+        render(staging, &mut c, target, 0xc3, 2 * SIZE);
+        c
+    }
+
+    #[test]
+    fn a_shared_chunk_outlives_the_first_of_its_renders_to_complete() {
+        let (device, queue, _gpu) = device();
+        for a_first in [true, false] {
+            let targets = [target(&device), target(&device), target(&device)];
+            let (mut staging, a, b) = two_renders_sharing_a_chunk(&device, &queue, &targets);
+            let (first, second) = if a_first { (a, b) } else { (b, a) };
+            queue.submit([first.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let c = render_c(&device, &mut staging, &targets[2]);
+            queue.submit([second.finish()]);
+            queue.submit([c.finish()]);
+            assert_eq!(
+                read(&device, &queue, &[&targets[0], &targets[1], &targets[2]]),
+                [0xa1, 0xb2, 0xc3],
+                "A submitted first: {a_first}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shared_chunk_outlives_a_dropped_render_while_the_other_is_pending() {
+        let (device, queue, _gpu) = device();
+        let targets = [target(&device), target(&device), target(&device)];
+        let (mut staging, a, b) = two_renders_sharing_a_chunk(&device, &queue, &targets);
+        drop(a);
+        let c = render_c(&device, &mut staging, &targets[2]);
+        queue.submit([b.finish()]);
+        queue.submit([c.finish()]);
+        assert_eq!(
+            read(&device, &queue, &[&targets[1], &targets[2]]),
+            [0xb2, 0xc3]
+        );
+    }
+
+    #[test]
+    fn a_shared_chunk_outlives_a_dropped_render_while_the_other_runs() {
+        let (device, queue, _gpu) = device();
+        let targets = [target(&device), target(&device), target(&device)];
+        let (mut staging, a, b) = two_renders_sharing_a_chunk(&device, &queue, &targets);
+        queue.submit([a.finish()]);
+        drop(b);
+        // A was submitted, so a write after this point could not reach A's copy anyway; check the
+        // bookkeeping: the chunk is still read by A, and not reset.
+        assert_eq!(staging.ring.reclaim(), 1);
+        let shared = staging.ring.tail.unwrap();
+        assert_eq!(staging.ring.slot(shared).readers, 1);
+        assert_eq!(staging.ring.slot(shared).used, 2 * SIZE);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert_eq!(read(&device, &queue, &[&targets[0]]), [0xa1]);
+    }
+
+    /// Stages `slices` in a range of `size` bytes as one render, copies the range out, and
+    /// returns its bytes.
+    fn stage_and_read(
+        device: &Device,
+        queue: &Queue,
+        staging: &mut QueueStaging,
+        size: u64,
+        slices: &[&[u8]],
+    ) -> Vec<u8> {
+        let target = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = encoder(device);
+        let (chunk, offset, len) = staging.write(
+            NonZeroU64::new(size).unwrap(),
+            COPY_BUFFER_ALIGNMENT,
+            slices.iter().copied(),
+        );
+        assert_eq!(len, slices.iter().map(|slice| slice.len()).sum::<usize>());
+        encoder.copy_buffer_to_buffer(&chunk, offset, &target, 0, size);
+        staging.finish(&encoder);
+        queue.submit([encoder.finish()]);
+        target
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        target.slice(..).get_mapped_range().unwrap().to_vec()
+    }
+
+    /// `len` bytes counting up from `first`.
+    fn bytes(first: u8, len: usize) -> Vec<u8> {
+        (0..len).map(|i| first.wrapping_add(i as u8)).collect()
+    }
+
+    #[test]
+    fn an_unaligned_slice_is_written_whole_and_padded() {
+        let (device, queue, _gpu) = device();
+        let mut staging = QueueStaging::new(&device, &queue);
+        let data = bytes(1, 53);
+        let read = stage_and_read(&device, &queue, &mut staging, 56, &[&data]);
+        assert_eq!(read[..53], data);
+        assert_eq!(read[53..], [0; 3]);
+    }
+
+    #[test]
+    fn several_slices_are_gathered_in_order() {
+        let (device, queue, _gpu) = device();
+        let mut staging = QueueStaging::new(&device, &queue);
+        let small = [bytes(1, 5), bytes(50, 12), bytes(100, 3)];
+        let read = stage_and_read(
+            &device,
+            &queue,
+            &mut staging,
+            20,
+            &[&small[0], &small[1], &small[2]],
+        );
+        assert_eq!(read, small.concat());
+        // A gather larger than the scratch has room for.
+        let capacity = staging.scratch.capacity();
+        let large = [bytes(7, 3000), bytes(70, 2000), bytes(170, 1500)];
+        assert!(capacity < 6500);
+        let read = stage_and_read(
+            &device,
+            &queue,
+            &mut staging,
+            6500,
+            &[&large[0], &large[1], &large[2]],
+        );
+        assert_eq!(read, large.concat());
+    }
+
+    #[test]
+    fn the_scratch_is_reused_and_cleared_between_renders() {
+        let (device, queue, _gpu) = device();
+        let mut staging = QueueStaging::new(&device, &queue);
+        let first = [bytes(1, 8), bytes(20, 8)];
+        let read = stage_and_read(&device, &queue, &mut staging, 16, &[&first[0], &first[1]]);
+        assert_eq!(read, first.concat());
+        let capacity = staging.scratch.capacity();
+        let second = [bytes(90, 4), bytes(120, 4)];
+        let read = stage_and_read(&device, &queue, &mut staging, 8, &[&second[0], &second[1]]);
+        assert_eq!(read, second.concat());
+        assert_eq!(staging.scratch.capacity(), capacity, "kept, not freed");
+    }
+
+    #[test]
+    fn a_payload_under_four_bytes_is_written_padded() {
+        let (device, queue, _gpu) = device();
+        let mut staging = QueueStaging::new(&device, &queue);
+        for len in 1..4 {
+            let data = bytes(0xa0, len);
+            let read = stage_and_read(&device, &queue, &mut staging, 4, &[&data]);
+            assert_eq!(read[..len], data, "{len} bytes");
+            assert!(read[len..].iter().all(|&b| b == 0), "{len} bytes: {read:?}");
+        }
+    }
+
+    #[test]
+    fn a_gather_of_an_unaligned_total_is_padded() {
+        let (device, queue, _gpu) = device();
+        let mut staging = QueueStaging::with_chunk_size(&device, &queue, 8);
+        // Dirty the one chunk, and let it be given back.
+        let read = stage_and_read(&device, &queue, &mut staging, 8, &[&[0xff_u8; 8][..]]);
+        assert_eq!(read, [0xff; 8]);
+        let parts = [bytes(1, 5), bytes(40, 2)];
+        let read = stage_and_read(&device, &queue, &mut staging, 8, &[&parts[0], &parts[1]]);
+        assert_eq!(staging.ring.slots.iter().flatten().count(), 1, "one chunk");
+        assert_eq!(read[..7], parts.concat());
+        assert_eq!(read[7], 0, "the padding byte");
+    }
+
+    #[test]
+    fn a_texture_upload_counts_its_whole_rows_for_the_chunk_size() {
+        let (device, queue, _gpu) = device();
+        let mut belt = UploadStagingBelt::queued(&device, &queue, 4);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let mut encoder = encoder(&device);
+        // 8 bytes of payload in a row of 256.
+        belt.upload_texture(&mut encoder, &texture, &[1; 8], 4);
+        belt.finish_and_recall_on_submit(&encoder);
+        queue.submit([encoder.finish()]);
+        // The next render sizes new chunks for twice the last render's bytes: the whole row.
+        belt.prepare(&device);
+        assert_eq!(belt.queue_staging().unwrap().ring.chunk_size, 2 * 256);
+    }
+
+    #[test]
+    fn a_texture_upload_reserves_its_whole_last_row() {
+        let (device, queue, _gpu) = device();
+        let mut belt = UploadStagingBelt::queued(&device, &queue, 1 << 16);
+        // One row of 64 texels of 4 bytes: 256 bytes, of which the payload fills 100.
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let other = target(&device);
+        let payload = bytes(1, 100);
+        let mut encoder = encoder(&device);
+        belt.upload_texture(&mut encoder, &texture, &payload, 4);
+        // The next range, in the same chunk, comes after the whole row that the texture copy reads.
+        let size = NonZeroU64::new(SIZE).unwrap();
+        belt.write_buffer(&mut encoder, &other, 0, size, [&[0xee; SIZE as usize][..]]);
+        belt.finish_and_recall_on_submit(&encoder);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256 + SIZE,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: None,
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: 64,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        encoder.copy_buffer_to_buffer(&other, 0, &readback, 256, SIZE);
+        queue.submit([encoder.finish()]);
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let read = readback.slice(..).get_mapped_range().unwrap().to_vec();
+        assert_eq!(read[..100], payload);
+        assert_eq!(
+            read[100..256],
+            [0; 156],
+            "the row's rest is not another range"
+        );
+        assert_eq!(read[256..], [0xee; SIZE as usize]);
+    }
+
+    #[test]
+    fn chunks_of_renders_dropped_unsubmitted_are_given_back() {
+        let (device, queue, _gpu) = device();
+        let mut staging = QueueStaging::new(&device, &queue);
+        staging.ring.chunk_size = SIZE;
+        let target = target(&device);
+        // An encoder dropped unsubmitted.
+        let mut dropped = encoder(&device);
+        render(&mut staging, &mut dropped, &target, 1, SIZE);
+        drop(dropped);
+        // A command buffer finished and dropped unsubmitted: it takes the first one's chunk.
+        let mut finished = encoder(&device);
+        render(&mut staging, &mut finished, &target, 2, SIZE);
+        drop(finished.finish());
+        assert_eq!(staging.ring.reclaim(), 1);
+        assert_eq!(staging.ring.slots.iter().flatten().count(), 1);
+    }
+
+    #[test]
+    fn two_renders_in_one_encoder_read_their_own_ranges() {
+        let (device, queue, _gpu) = device();
+        let mut staging = QueueStaging::new(&device, &queue);
+        let targets = [target(&device), target(&device)];
+        let mut encoder = encoder(&device);
+        render(&mut staging, &mut encoder, &targets[0], 0x11, SIZE);
+        render(&mut staging, &mut encoder, &targets[1], 0x22, SIZE);
+        queue.submit([encoder.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert_eq!(
+            read(&device, &queue, &[&targets[0], &targets[1]]),
+            [0x11, 0x22]
+        );
+        // One callback per render, both on the one encoder.
+        assert_eq!(staging.ring.reclaim(), 2);
+    }
+
+    /// A renderer with a 1x1 target that stages through the queue, on any backend, in chunks of at
+    /// least `chunk_size` bytes. With one byte, each upload of its first render takes a chunk of its
+    /// own.
+    fn queued_renderer(device: &Device, queue: &Queue, chunk_size: u64) -> (Renderer, Resources) {
+        let config = RenderTargetConfig {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            width: 1,
+            height: 1,
+        };
+        let (mut renderer, resources) = Renderer::new(device, queue, &config);
+        renderer.resources.staging_belt = UploadStagingBelt::queued(device, queue, chunk_size);
+        (renderer, resources)
+    }
+
+    /// The renderer's queue staging.
+    fn staging(renderer: &mut Renderer) -> &mut QueueStaging {
+        renderer.resources.staging_belt.queue_staging().unwrap()
+    }
+
+    fn render_target(device: &Device) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    }
+
+    /// Records a render that fills `target` with `color` into a new encoder.
+    fn render_color(
+        device: &Device,
+        renderer: &mut Renderer,
+        resources: &mut Resources,
+        target: &wgpu::Texture,
+        color: AlphaColor<Srgb>,
+    ) -> CommandEncoder {
+        let mut scene = Scene::new(1, 1);
+        scene.set_paint(color);
+        scene.fill_rect(&Rect::new(0.0, 0.0, 1.0, 1.0));
+        let mut encoder = encoder(device);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        renderer
+            .render(
+                &scene,
+                resources,
+                &mut encoder,
+                RenderTarget {
+                    view: &view,
+                    depth_view: None,
+                },
+                &TextureBindings::new(),
+                RenderOptions::default(),
+            )
+            .unwrap();
+        encoder
+    }
+
+    /// The pixel of each 1x1 target.
+    fn read_pixels(device: &Device, queue: &Queue, targets: &[&wgpu::Texture]) -> Vec<[u8; 4]> {
+        let row = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: row * targets.len() as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = encoder(device);
+        for (i, target) in targets.iter().enumerate() {
+            encoder.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: row * i as u64,
+                        bytes_per_row: None,
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        queue.submit([encoder.finish()]);
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let bytes = readback.slice(..).get_mapped_range().unwrap();
+        bytes
+            .chunks(row as usize)
+            .map(|pixel| pixel[..4].try_into().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn renders_on_two_encoders_submitted_in_either_order_read_their_own_uploads() {
+        let (device, queue, _gpu) = device();
+        let (mut renderer, mut resources) = queued_renderer(&device, &queue, 1);
+        let targets = [render_target(&device), render_target(&device)];
+        for order in [[0, 1], [1, 0]] {
+            let red = render_color(&device, &mut renderer, &mut resources, &targets[0], RED);
+            let blue = render_color(&device, &mut renderer, &mut resources, &targets[1], BLUE);
+            let mut command_buffers = [Some(red.finish()), Some(blue.finish())];
+            for index in order {
+                queue.submit(command_buffers[index].take());
+            }
+            assert_eq!(
+                read_pixels(&device, &queue, &[&targets[0], &targets[1]]),
+                [[255, 0, 0, 255], [0, 0, 255, 255]],
+                "submit order {order:?}"
+            );
+        }
+    }
+
+    /// How many entries closed renders gave back since the renderer last took them back.
+    fn given_back(renderer: &mut Renderer) -> usize {
+        staging(renderer).begin_render()
+    }
+
+    /// How many chunks the renderer's queue staging holds.
+    fn chunks(renderer: &mut Renderer) -> usize {
+        staging(renderer).ring.slots.iter().flatten().count()
+    }
+
+    #[test]
+    fn renders_dropped_unsubmitted_give_their_chunks_back() {
+        let (device, queue, _gpu) = device();
+        let (mut renderer, mut resources) = queued_renderer(&device, &queue, 1);
+        let target = render_target(&device);
+        assert_eq!(given_back(&mut renderer), 0);
+        // An encoder dropped unsubmitted.
+        drop(render_color(
+            &device,
+            &mut renderer,
+            &mut resources,
+            &target,
+            RED,
+        ));
+        assert!(given_back(&mut renderer) > 0);
+        // A command buffer finished and dropped unsubmitted.
+        drop(render_color(&device, &mut renderer, &mut resources, &target, RED).finish());
+        assert!(given_back(&mut renderer) > 0);
+        // What is given back is used again correctly.
+        let blue = render_color(&device, &mut renderer, &mut resources, &target, BLUE);
+        queue.submit([blue.finish()]);
+        assert_eq!(read_pixels(&device, &queue, &[&target]), [[0, 0, 255, 255]]);
+    }
+
+    #[test]
+    fn a_render_that_fits_the_tail_still_takes_back_what_was_given_back() {
+        let (device, queue, _gpu) = device();
+        // Every render here fits in one chunk.
+        let (mut renderer, mut resources) = queued_renderer(&device, &queue, 1 << 20);
+        let target = render_target(&device);
+        let burst: Vec<_> = (0..8)
+            .map(|_| render_color(&device, &mut renderer, &mut resources, &target, RED).finish())
+            .collect();
+        let tail_used = |renderer: &mut Renderer| {
+            let ring = &staging(renderer).ring;
+            ring.slot(ring.tail.unwrap()).used
+        };
+        let burst_used = tail_used(&mut renderer);
+        queue.submit(burst);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        // One more render, through the renderer's entry; its uploads fit in the tail chunk.
+        let blue = render_color(&device, &mut renderer, &mut resources, &target, BLUE);
+        // It took the burst's chunk back when it started, and wrote from the chunk's start.
+        assert_eq!(given_back(&mut renderer), 0, "taken back by the render");
+        assert!(
+            tail_used(&mut renderer) < burst_used,
+            "the tail chunk was reset before the render"
+        );
+        assert_eq!(chunks(&mut renderer), 1, "no new chunk");
+        queue.submit([blue.finish()]);
+        assert_eq!(read_pixels(&device, &queue, &[&target]), [[0, 0, 255, 255]]);
+    }
+
+    #[test]
+    fn a_failed_render_still_takes_back_what_was_given_back() {
+        let (device, queue, _gpu) = device();
+        let (mut renderer, mut resources) = queued_renderer(&device, &queue, 1);
+        let target = render_target(&device);
+        // A burst of renders, done: about two renders a chunk.
+        let burst: Vec<_> = (0..20)
+            .map(|_| render_color(&device, &mut renderer, &mut resources, &target, RED).finish())
+            .collect();
+        queue.submit(burst);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let held = chunks(&mut renderer);
+        // A render of a scene that samples a texture without a binding fails before it uploads.
+        let mut scene = Scene::new(1, 1);
+        scene.set_paint(Image {
+            image: ImageSource::external_texture(TextureId(1), TextureRegion::Full, false),
+            sampler: ImageSampler::default(),
+        });
+        scene.fill_rect(&Rect::new(0.0, 0.0, 1.0, 1.0));
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let result = renderer.render(
+            &scene,
+            &mut resources,
+            &mut encoder(&device),
+            RenderTarget {
+                view: &view,
+                depth_view: None,
+            },
+            &TextureBindings::new(),
+            RenderOptions::default(),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(RenderError::MissingTextureBinding(TextureId(1)))
+            ),
+            "{result:?}"
+        );
+        // It took the burst's chunks back when it started: all of them but the tail are idle, for
+        // reuse, within the cap.
+        assert_eq!(given_back(&mut renderer), 0, "taken back by the render");
+        let ring = &staging(&mut renderer).ring;
+        assert_eq!(ring.idle.len(), held - 1);
+        assert!(ring.idle_bytes <= ring.idle_cap());
+    }
+}
