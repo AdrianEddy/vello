@@ -32,6 +32,7 @@ This release has an [MSRV][] of 1.89.
 - Glyphs evicted from the atlas are cleared at the start of the next render, in one pass per atlas page. On wgpu this makes large evictions much faster. (by [@AdrianEddy][])
 - Drawing pixel-aligned rectangles is cheaper. ([#1784][] by [@AdrianEddy][])
 - On the browser's WebGPU backend, a wgpu render that stages at most 256 KiB of data (strips, alphas, paints and the like) stages it through the queue (`Queue::write_buffer` into reusable buffers) instead of through mapped buffers, which the renderer had to unmap and map again on every submit. A render that stages more still goes through mapped buffers, which cost less per byte. This needs the new `webgpu` feature, which `wgpu_default` enables. (by [@AdrianEddy][])
+- The wgpu renderer keeps the bind group of each bound external texture across renders, as long as the `TextureBindings` passed to each render bind that texture under the same `TextureId`, instead of creating it for every render. A bind group holds on to its texture, so the texture of a binding that is replaced or removed now stays alive until the renderer's next render or `reset_and_shrink`. (by [@AdrianEddy][])
 
 ### Fixed
 
