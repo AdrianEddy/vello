@@ -15,7 +15,10 @@ mod bindings;
 mod passes;
 #[cfg(feature = "probe")]
 mod probe;
+mod queue_staging;
 mod resources;
+#[cfg(test)]
+mod test_device;
 
 pub use bindings::{TextureBinding, TextureBindings};
 #[cfg(feature = "probe")]
@@ -172,6 +175,7 @@ impl Renderer {
         );
         let gpu_resources = GpuResources::new(
             device,
+            queue,
             &programs,
             &resources.image_cache,
             RenderSize {
@@ -229,6 +233,7 @@ impl Renderer {
         self.scene_preparer.reset_and_shrink();
         self.resources = GpuResources::new(
             &self.device,
+            &self.queue,
             &self.programs,
             &resources.image_cache,
             self.resources.render_size,
@@ -404,6 +409,10 @@ impl Renderer {
         texture_bindings: &TextureBindings,
         scene_offset: (i32, i32),
     ) -> Result<(), RenderError> {
+        // First, before anything that can fail, so that a failed render still takes back the
+        // staging of renders that are done. Every render goes through here, and none can fail
+        // before it: `render`'s glyph atlas renders fail only in their own `render_scene`.
+        self.resources.staging_belt.begin_render();
         self.resources.depth_cleared_this_frame = false;
         self.scene_preparer.gradient_cache.maintain();
         let current_allocations = self.current_allocations();
@@ -473,7 +482,6 @@ impl Renderer {
 
         self.resources
             .staging_belt
-            .belt
             .finish_and_recall_on_submit(encoder);
 
         Ok(())
