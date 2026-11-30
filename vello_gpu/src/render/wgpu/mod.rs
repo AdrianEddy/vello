@@ -16,6 +16,8 @@ mod passes;
 #[cfg(feature = "probe")]
 mod probe;
 mod resources;
+#[cfg(test)]
+mod test_device;
 
 pub use bindings::{TextureBinding, TextureBindings};
 #[cfg(feature = "probe")]
@@ -33,7 +35,6 @@ use atlas::write_pixmap_to_atlas;
 use core::fmt::Debug;
 #[cfg(feature = "text")]
 use glifo::PendingClearRect;
-use hashbrown::HashMap;
 use passes::{Programs, RendererContext};
 use resources::GpuResources;
 use vello_common::geometry::{RectU16, SizeU16};
@@ -249,6 +250,11 @@ impl Renderer {
     ///
     /// To render without any texture bindings, you can pass an empty [`TextureBindings`].
     ///
+    /// The renderer keeps the bind groups of the textures that `texture_bindings` binds for later
+    /// renders, and lets go of those of the textures it does not bind; see [`TextureBindings`]. Every
+    /// binding must belong to the renderer's device, which telling kept textures from newly bound
+    /// ones relies on.
+    ///
     /// The commands are recorded into `encoder`, which must be submitted to the renderer's queue.
     /// If this is not done, subsequent calls to `render` might produce invalid rendering.
     ///
@@ -262,6 +268,10 @@ impl Renderer {
         texture_bindings: &TextureBindings,
         options: RenderOptions<'_>,
     ) -> Result<(), RenderError> {
+        // Before anything that can fail, so that a failed render still lets go of the textures of
+        // bindings that were replaced or removed.
+        self.resources
+            .retain_external_texture_bind_groups(texture_bindings);
         #[cfg(feature = "text")]
         {
             resources.before_render(
@@ -339,6 +349,8 @@ impl Renderer {
         atlas_id: AtlasId,
         texture_bindings: &TextureBindings,
     ) -> Result<(), RenderError> {
+        self.resources
+            .retain_external_texture_bind_groups(texture_bindings);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -454,7 +466,6 @@ impl Renderer {
             view,
             depth_view,
             texture_bindings,
-            external_texture_bind_groups: HashMap::new(),
             scratch_buffers: &mut self.scene_preparer.scratch_buffers,
             root_load_op: wgpu::LoadOp::Load,
         };

@@ -24,6 +24,7 @@ This release has an [MSRV][] of 1.89.
 
 - Breaking change: `Scene::reset_and_resize` and `Scene::reset_and_shrink` have been removed in favor of `Scene::reset_with`. (by [@LaurenzV][])
 - The WebGL bootstrap module in `webgl_bootstrap::JS_MODULE` uses computed keys (`["gl"]`) for the property names the renderer reads, so formatters and lint fixes that drop redundant quotes can't expose them to minifiers that rename properties. ([#2086][] by [@grebmeg][])
+- The wgpu renderer keeps the bind group of each bound external texture across renders, as long as the `TextureBindings` passed to each render bind that texture under the same `TextureId`, instead of creating it for every render. A bind group holds on to its texture, so the texture of a binding that is replaced or removed now stays alive until the renderer's next render or `reset_and_shrink`. (by [@AdrianEddy][])
 
 ## [0.4.0][] - 2026-11-11
 
