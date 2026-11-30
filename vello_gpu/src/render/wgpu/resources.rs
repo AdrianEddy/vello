@@ -9,6 +9,7 @@ use crate::render::wgpu::passes::filter::{
     FilterPairBindGroups, create_filter_original_texture_bind_group,
 };
 use crate::render::wgpu::passes::strip::StripTargetKind;
+use crate::render::wgpu::queue_staging::QueueStaging;
 use crate::{
     LayersConfig, RenderSize,
     filter::FilterContext,
@@ -30,7 +31,7 @@ use vello_common::multi_atlas::AtlasConfig;
 use vello_common::{geometry::SizeU16, tile::Tile};
 use wgpu::{
     BindGroup, BindGroupLayout, Buffer, BufferDescriptor, BufferViewMut, COPY_BUFFER_ALIGNMENT,
-    CommandEncoder, Device, Extent3d, Sampler, Texture, TextureView, TextureViewDescriptor,
+    CommandEncoder, Device, Extent3d, Queue, Sampler, Texture, TextureView, TextureViewDescriptor,
     util::{DeviceExt, StagingBelt},
 };
 
@@ -41,40 +42,139 @@ pub(crate) struct StripBufferArena {
     cursor: u64,
 }
 
+/// Staging for the data a render uploads (strips, alphas, encoded paints, filter data, the view
+/// config).
+///
+/// A [`StagingBelt`], whose chunks are mapped; on the browser's WebGPU backend, a
+/// [`QueueStaging`], which maps nothing (see there for why).
 #[derive(Debug)]
 pub(crate) struct UploadStagingBelt {
     pub(crate) belt: StagingBelt,
     capacity: u64,
     frame_allocated: u64,
+    /// The device's `max_buffer_size`, read once: on the browser's WebGPU backend, reading the
+    /// limits goes through JavaScript for each of them.
+    max_buffer_size: u64,
+    queued: Option<QueueStaging>,
+}
+
+/// Copies `slices`, back to back, into the mapped `view`, and returns their total length.
+fn fill<'a>(view: &mut BufferViewMut, slices: impl IntoIterator<Item = &'a [u8]>) -> usize {
+    let mut len = 0;
+    for slice in slices {
+        view.slice(len..len + slice.len()).copy_from_slice(slice);
+        len += slice.len();
+    }
+    len
+}
+
+/// Whether `device` is on the browser's WebGPU backend.
+///
+/// This asks wgpu's device handle, not the adapter's metadata: `Device::adapter_info` reads
+/// `GPUDevice.adapterInfo`, which not every browser with WebGPU has. Without this crate's `webgpu`
+/// feature the answer is `false`.
+fn is_browser_webgpu(device: &Device) -> bool {
+    #[cfg(all(
+        feature = "webgpu",
+        target_arch = "wasm32",
+        not(target_os = "emscripten")
+    ))]
+    return device.as_webgpu().is_some();
+    #[cfg(not(all(
+        feature = "webgpu",
+        target_arch = "wasm32",
+        not(target_os = "emscripten")
+    )))]
+    {
+        let _ = device;
+        false
+    }
 }
 
 impl UploadStagingBelt {
-    pub(crate) fn new(device: &Device) -> Self {
+    /// Stages through the queue on the browser's WebGPU backend, and through mapped buffers
+    /// elsewhere. This is the one place that decides.
+    pub(crate) fn new(device: &Device, queue: &Queue) -> Self {
+        let queued = is_browser_webgpu(device).then(|| QueueStaging::new(device, queue));
+        Self::with(device, queued)
+    }
+
+    /// Stages through the queue whatever the backend, in chunks of at least `chunk_size` bytes.
+    #[cfg(test)]
+    pub(crate) fn queued(device: &Device, queue: &Queue, chunk_size: u64) -> Self {
+        Self::with(
+            device,
+            Some(QueueStaging::with_chunk_size(device, queue, chunk_size)),
+        )
+    }
+
+    fn with(device: &Device, queued: Option<QueueStaging>) -> Self {
         Self {
             belt: StagingBelt::new(device.clone(), COPY_BUFFER_ALIGNMENT),
             capacity: COPY_BUFFER_ALIGNMENT,
             frame_allocated: 0,
+            max_buffer_size: device.limits().max_buffer_size,
+            queued,
         }
     }
 
-    fn prepare(&mut self, device: &Device) {
-        let max_buffer_size = device.limits().max_buffer_size;
+    /// The queue staging, if uploads go through it.
+    #[cfg(test)]
+    pub(crate) fn queue_staging(&mut self) -> Option<&mut QueueStaging> {
+        self.queued.as_mut()
+    }
+
+    /// Starts a render. With queue staging, takes back the chunks of renders whose work is done.
+    /// The renderer calls this before anything that can fail.
+    pub(crate) fn begin_render(&mut self) {
+        if let Some(queued) = &mut self.queued {
+            queued.begin_render();
+        }
+    }
+
+    pub(crate) fn prepare(&mut self, device: &Device) {
+        let max_buffer_size = self.max_buffer_size;
         if self.frame_allocated > self.capacity && self.capacity < max_buffer_size {
             self.capacity = (self.frame_allocated * 2).min(max_buffer_size);
-            self.belt = StagingBelt::new(device.clone(), self.capacity);
+            match &mut self.queued {
+                Some(queued) => queued.grow_chunk_size(self.capacity),
+                None => self.belt = StagingBelt::new(device.clone(), self.capacity),
+            }
         }
         self.frame_allocated = 0;
     }
 
-    pub(crate) fn write_buffer(
+    /// Ends the render's staging on `encoder`. Its chunks are used again once the encoder's work
+    /// is done.
+    pub(crate) fn finish_and_recall_on_submit(&mut self, encoder: &CommandEncoder) {
+        match &mut self.queued {
+            Some(queued) => queued.finish(encoder),
+            None => self.belt.finish_and_recall_on_submit(encoder),
+        }
+    }
+
+    /// Uploads `slices`, back to back, into `target` at `offset`. `size` is their total length.
+    pub(crate) fn write_buffer<'a>(
         &mut self,
         encoder: &mut CommandEncoder,
         target: &Buffer,
         offset: u64,
         size: NonZeroU64,
-    ) -> BufferViewMut {
+        slices: impl IntoIterator<Item = &'a [u8]>,
+    ) {
         self.frame_allocated += size.get();
-        self.belt.write_buffer(encoder, target, offset, size)
+        let len = match &mut self.queued {
+            Some(queued) => {
+                let (chunk, chunk_offset, len) = queued.write(size, COPY_BUFFER_ALIGNMENT, slices);
+                encoder.copy_buffer_to_buffer(&chunk, chunk_offset, target, offset, size.get());
+                len
+            }
+            None => fill(
+                &mut self.belt.write_buffer(encoder, target, offset, size),
+                slices,
+            ),
+        };
+        debug_assert_eq!(len as u64, size.get(), "the slices fill the upload");
     }
 
     pub(crate) fn upload_texture(
@@ -103,31 +203,32 @@ impl UploadStagingBelt {
         let rows = data_len.div_ceil(bytes_per_row as usize) as u32;
         let size = NonZeroU64::new(u64::from(rows) * u64::from(bytes_per_row)).unwrap();
         self.frame_allocated += size.get();
-        let slice = self
-            .belt
-            .allocate(size, NonZeroU64::new(u64::from(bytes_per_texel)).unwrap());
-        {
-            let mut view = slice
-                .get_mapped_range_mut()
-                .expect("staging buffer must be mapped");
-
-            let mut offset = 0;
-            for chunk in chunks {
-                view.slice(offset..offset + chunk.len())
-                    .copy_from_slice(chunk);
-                offset += chunk.len();
+        let (buffer, buffer_offset, len) = match &mut self.queued {
+            Some(queued) => {
+                let alignment = u64::from(bytes_per_texel).max(COPY_BUFFER_ALIGNMENT);
+                queued.write(size, alignment, chunks)
             }
-            debug_assert_eq!(
-                offset, data_len,
-                "mismatched between uploaded chunks size vs provided len"
-            );
-        }
+            None => {
+                let slice = self
+                    .belt
+                    .allocate(size, NonZeroU64::new(u64::from(bytes_per_texel)).unwrap());
+                let mut view = slice
+                    .get_mapped_range_mut()
+                    .expect("staging buffer must be mapped");
+                let len = fill(&mut view, chunks);
+                (slice.buffer().clone(), slice.offset(), len)
+            }
+        };
+        debug_assert_eq!(
+            len, data_len,
+            "mismatched between uploaded chunks size vs provided len"
+        );
 
         encoder.copy_buffer_to_texture(
             wgpu::TexelCopyBufferInfo {
-                buffer: slice.buffer(),
+                buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
-                    offset: slice.offset(),
+                    offset: buffer_offset,
                     bytes_per_row: Some(bytes_per_row),
                     rows_per_image: None,
                 },
@@ -297,6 +398,7 @@ pub(crate) struct GpuResources {
 impl GpuResources {
     pub(crate) fn new(
         device: &Device,
+        queue: &Queue,
         programs: &Programs,
         image_cache: &ImageCache,
         render_size: RenderSize,
@@ -418,7 +520,7 @@ impl GpuResources {
             blend_layer_bind_groups: HashMap::new(),
             filter_pair_bind_groups: HashMap::new(),
             strips_arena: StripBufferArena::new(device),
-            staging_belt: UploadStagingBelt::new(device),
+            staging_belt: UploadStagingBelt::new(device, queue),
             render_size,
             scene_offset: (0, 0),
             depth_cleared_this_frame: false,
@@ -851,13 +953,13 @@ impl GpuResources {
                 strip_offset_y: scene_offset.1,
                 negate_ndc: 0,
             };
-            let mut buffer = self.staging_belt.write_buffer(
+            self.staging_belt.write_buffer(
                 encoder,
                 &self.view_config_buffer,
                 0,
                 SIZE_OF_CONFIG,
+                [bytemuck::bytes_of(&config)],
             );
-            buffer.copy_from_slice(bytemuck::bytes_of(&config));
 
             self.render_size = *new_render_size;
             self.scene_offset = scene_offset;
