@@ -31,6 +31,7 @@ This release has an [MSRV][] of 1.89.
 - The WebGL bootstrap module in `webgl_bootstrap::JS_MODULE` uses computed keys (`["gl"]`) for the property names the renderer reads, so formatters and lint fixes that drop redundant quotes can't expose them to minifiers that rename properties. ([#2086][] by [@grebmeg][])
 - Glyphs evicted from the atlas are cleared at the start of the next render, in one pass per atlas page. On wgpu this makes large evictions much faster. (by [@AdrianEddy][])
 - Drawing pixel-aligned rectangles is cheaper. ([#1784][] by [@AdrianEddy][])
+- On the browser's WebGPU backend, the wgpu renderer stages its uploads through the queue (`Queue::write_buffer` into reusable buffers) instead of through mapped buffers, which it had to unmap and map again on every submit. This needs the new `webgpu` feature, which `wgpu_default` enables. (by [@AdrianEddy][])
 
 ### Fixed
 
