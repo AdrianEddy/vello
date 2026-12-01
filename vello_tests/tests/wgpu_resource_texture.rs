@@ -15,11 +15,13 @@ use vello_gpu::{
     TextureBindings,
 };
 
-use crate::renderer::WGPU_TEST_MUTEX;
+use crate::renderer::lock_wgpu_tests;
 use crate::util::filter_chain;
 
 #[test]
 fn renderer_recovers_after_gradient_overflow() {
+    // Needs its own device with a small texture size limit, so it can't use the shared one.
+    let _gpu_guard = lock_wgpu_tests();
     let instance = wgpu::Instance::default();
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -53,7 +55,6 @@ fn renderer_recovers_after_gradient_overflow() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
-        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut render = |scene: &Scene| {
@@ -149,7 +150,6 @@ fn render_and_read_back(scene: &Scene, max_texture_dimension_2d: Option<u32>) ->
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
-        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -204,9 +204,10 @@ fn render_and_read_back(scene: &Scene, max_texture_dimension_2d: Option<u32>) ->
 /// spans several rows, as with the adapter's limits, where it fits into one row (data textures are
 /// at most 4096 texels wide).
 fn assert_rows_render_alike(scene: &Scene) {
-    // The lock is released before asserting, so that a failure doesn't poison it for other tests.
+    // Each render needs its own device with its own texture size limit, so it can't use the shared
+    // one. The lock is held only while rendering.
     let (single_row, several_rows) = {
-        let _gpu_guard = WGPU_TEST_MUTEX.lock().unwrap();
+        let _gpu_guard = lock_wgpu_tests();
         (
             render_and_read_back(scene, None),
             render_and_read_back(scene, Some(64)),

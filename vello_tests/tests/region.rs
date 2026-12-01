@@ -74,7 +74,7 @@ fn region_filter_pulls_content_in(ctx: &mut impl Renderer) {
 #[cfg(not(target_arch = "wasm32"))]
 mod exact {
     use super::{OVERLAPPING_REGION, REGION};
-    use crate::renderer::{GpuRenderer, Renderer};
+    use crate::renderer::{GpuRenderer, Renderer, lock_wgpu_tests, shared_wgpu_device_queue};
     use crate::util::stops_blue_green_red_yellow;
     use crate::wgpu_external_texture::{
         CHECKER_UV_PLANE, CHECKER_Y_PLANE, IDENTITY_MATRIX, create_nv12_external_texture,
@@ -508,11 +508,10 @@ mod exact {
             }),
         ];
 
-        // The lock is released before the assertions, so that a failure doesn't poison it.
+        // The lock is held only while the test uses the GPU.
         let (previous, rect_clear, confined_clear, draws) = {
-            let mut ctx = GpuRenderer::new(1, 1, 0, Level::baseline(), RenderMode::OptimizeSpeed);
-            ctx.lock_gpu_test();
-            let device = ctx.device();
+            let _gpu_guard = lock_wgpu_tests();
+            let (device, queue) = shared_wgpu_device_queue();
             let format = wgpu::TextureFormat::Rgba16Float;
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -527,12 +526,11 @@ mod exact {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
-                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let (mut renderer, mut resources) = vello_gpu::Renderer::new(
-                device,
-                ctx.queue(),
+                &device,
+                &queue,
                 &RenderTargetConfig {
                     format,
                     width: SIZE,
@@ -560,9 +558,9 @@ mod exact {
                         options,
                     )
                     .unwrap();
-                ctx.queue().submit([encoder.finish()]);
+                queue.submit([encoder.finish()]);
             };
-            let read = || read_half_floats(device, ctx.queue(), &texture);
+            let read = || read_half_floats(&device, &queue, &texture);
 
             let empty = Scene::new(SIZE, SIZE);
             let mut content = Scene::new(SIZE, SIZE);

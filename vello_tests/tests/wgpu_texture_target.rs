@@ -14,7 +14,7 @@ use vello_gpu::{
     TargetInit, TextureBindings, TextureId,
 };
 
-use crate::renderer::{GpuRenderer, Renderer};
+use crate::renderer::{GpuRenderer, Renderer, lock_wgpu_tests, shared_wgpu_device_queue};
 
 #[test]
 fn texture_target_rejects_sampling_from_itself() {
@@ -33,7 +33,6 @@ fn texture_target_rejects_sampling_from_itself() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
-        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let (mut renderer, mut resources) = vello_gpu::Renderer::new(
@@ -101,11 +100,10 @@ fn assert_rect_clear_matches_viewport_clear(
     tolerance: u16,
 ) {
     const SIZE: u16 = 16;
-    // The lock is released before the assertions, so that a failure doesn't poison it.
+    // The lock is held only while the test uses the GPU.
     let (viewport, rects) = {
-        let mut ctx = GpuRenderer::new(1, 1, 0, Level::baseline(), RenderMode::OptimizeSpeed);
-        ctx.lock_gpu_test();
-        let device = ctx.device();
+        let _gpu_guard = lock_wgpu_tests();
+        let (device, queue) = shared_wgpu_device_queue();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -119,12 +117,11 @@ fn assert_rect_clear_matches_viewport_clear(
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (mut renderer, mut resources) = vello_gpu::Renderer::new(
-            device,
-            ctx.queue(),
+            &device,
+            &queue,
             &RenderTargetConfig {
                 format,
                 width: SIZE,
@@ -153,9 +150,9 @@ fn assert_rect_clear_matches_viewport_clear(
                         options,
                     )
                     .unwrap();
-                ctx.queue().submit([encoder.finish()]);
+                queue.submit([encoder.finish()]);
             }
-            read_channels(device, ctx.queue(), &texture)
+            read_channels(&device, &queue, &texture)
         };
 
         let viewport = clear(ClearSettings::Viewport { color });
