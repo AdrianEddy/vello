@@ -33,6 +33,7 @@ This release has an [MSRV][] of 1.89.
 - Glyphs evicted from the atlas by age are cleared at the start of the next render, in one pass per atlas page. On wgpu this makes large evictions much faster. ([#2158][] by [@AdrianEddy][])
 - Drawing pixel-aligned rectangles is cheaper. ([#1784][] by [@AdrianEddy][])
 - The wgpu renderer keeps the bind group of each bound external texture across renders, as long as the `TextureBindings` passed to each render bind that texture under the same `TextureId`, instead of creating it for every render. A bind group holds on to its texture, so the texture of a binding that is replaced or removed now stays alive until the renderer's next render or `reset_and_shrink`. ([#2163][] by [@AdrianEddy][])
+- On the browser's WebGPU backend, a wgpu render that stages at most 256 KiB of data (strips, alphas, paints and the like) stages it through the queue (`Queue::write_buffer` into reusable buffers) instead of through mapped buffers, which the renderer had to unmap and map again on every submit. A render that stages more still goes through mapped buffers, which cost less per byte. This needs the new `webgpu` feature, which `wgpu_default` enables. ([#2164][] by [@AdrianEddy][])
 
 ### Fixed
 
@@ -555,6 +556,7 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#2162]: https://github.com/linebender/vello/pull/2162
 [#2152]: https://github.com/linebender/vello/pull/2152
 [#2163]: https://github.com/linebender/vello/pull/2163
+[#2164]: https://github.com/linebender/vello/pull/2164
 
 [Unreleased]: https://github.com/linebender/vello/compare/sparse-strips-v0.5.0...HEAD
 [0.5.0]: https://github.com/linebender/vello/compare/sparse-strips-v0.4.0...sparse-strips-v0.5.0
