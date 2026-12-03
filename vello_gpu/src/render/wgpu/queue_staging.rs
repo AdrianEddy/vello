@@ -38,9 +38,9 @@ use wgpu::{Buffer, BufferDescriptor, COPY_BUFFER_ALIGNMENT, CommandEncoder, Devi
 ///
 /// Each render starts by taking back what was given back ([`begin_render`](Self::begin_render)),
 /// before anything that can fail, so idle chunks are trimmed to their cap even when the render fits
-/// in the tail chunk or fails. After the last render, and while renders stage nothing, the staging
-/// keeps its chunks until the renderer is dropped or reset, as the mapped belt keeps its free
-/// chunks.
+/// in the tail chunk or fails. After the last render, and while renders stage nothing or stage
+/// through the mapped belt, the staging keeps its chunks until the renderer is dropped or reset, as
+/// the mapped belt keeps its free chunks.
 #[derive(Debug)]
 pub(crate) struct QueueStaging {
     device: Device,
@@ -161,7 +161,7 @@ impl QueueStaging {
 /// however many renders the frame has, since the renders of a frame are given back together. So a
 /// renderer that renders many times between completions keeps the chunks its frames use, and the
 /// chunks of a past burst go a few each frame. While renders take nothing back, as when every render
-/// fails or stages nothing, the mark stays.
+/// fails, stages nothing or stages through the mapped belt, the mark stays.
 ///
 /// Dropping the ring destroys the chunks that no render reads or writes into. A chunk that a render
 /// still reads is left to be freed with the last handle to it, which on the browser's backend is
@@ -425,7 +425,7 @@ impl<C: Chunk> Drop for ChunkRing<C> {
 #[cfg(test)]
 mod tests {
     use super::{Chunk, ChunkRing, QueueStaging};
-    use crate::render::wgpu::resources::UploadStagingBelt;
+    use crate::render::wgpu::resources::{SIZE_OF_CONFIG, UploadStagingBelt};
     use crate::render::wgpu::test_device::device;
     use crate::{
         RenderError, RenderOptions, RenderTarget, RenderTargetConfig, Renderer, Resources, Scene,
@@ -439,8 +439,10 @@ mod tests {
     use vello_common::TextureId;
     use vello_common::color::palette::css::{BLUE, RED};
     use vello_common::color::{AlphaColor, Srgb};
-    use vello_common::kurbo::Rect;
+    use vello_common::filter_effects::{EdgeMode, Filter, FilterPrimitive};
+    use vello_common::kurbo::{Circle, Rect, Shape};
     use vello_common::paint::{Image, ImageSource, TextureRegion};
+    use vello_common::peniko::Gradient;
     use vello_common::peniko::ImageSampler;
     use wgpu::{Buffer, COPY_BUFFER_ALIGNMENT, CommandEncoder, Device, Queue};
 
@@ -638,8 +640,7 @@ mod tests {
         }
     }
 
-    /// Fable 5.2's case: a render still writing into a chunk when the last earlier render that read
-    /// it gives it back.
+    /// A render still writing into a chunk when the last earlier render that read it gives it back.
     #[test]
     fn a_chunk_given_back_while_the_current_render_writes_into_it_is_not_reset() {
         let mut ring = Ring::new(64);
@@ -747,6 +748,14 @@ mod tests {
 
     /// The first byte of each target.
     fn read(device: &Device, queue: &Queue, targets: &[&Buffer]) -> Vec<u8> {
+        read_buffers(device, queue, targets)
+            .iter()
+            .map(|bytes| bytes[0])
+            .collect()
+    }
+
+    /// The bytes of each target.
+    fn read_buffers(device: &Device, queue: &Queue, targets: &[&Buffer]) -> Vec<Vec<u8>> {
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: SIZE * targets.len() as u64,
@@ -763,10 +772,7 @@ mod tests {
             .map_async(wgpu::MapMode::Read, |result| result.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let bytes = readback.slice(..).get_mapped_range().unwrap();
-        bytes
-            .chunks(SIZE as usize)
-            .map(|target| target[0])
-            .collect()
+        bytes.chunks(SIZE as usize).map(<[u8]>::to_vec).collect()
     }
 
     #[test]
@@ -985,41 +991,12 @@ mod tests {
         assert_eq!(read[7], 0, "the padding byte");
     }
 
-    #[test]
-    fn a_texture_upload_counts_its_whole_rows_for_the_chunk_size() {
-        let (device, queue, _gpu) = device();
-        let mut belt = UploadStagingBelt::queued(&device, &queue, 4);
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: 64,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let mut encoder = encoder(&device);
-        // 8 bytes of payload in a row of 256.
-        belt.upload_texture(&mut encoder, &texture, &[1; 8], 4);
-        belt.finish_and_recall_on_submit(&encoder);
-        queue.submit([encoder.finish()]);
-        // The next render sizes new chunks for twice the last render's bytes: the whole row.
-        belt.prepare(&device);
-        assert_eq!(belt.queue_staging().unwrap().ring.chunk_size, 2 * 256);
-    }
+    /// The bytes of the row of a [`row_texture`].
+    const ROW: u64 = 256;
 
-    #[test]
-    fn a_texture_upload_reserves_its_whole_last_row() {
-        let (device, queue, _gpu) = device();
-        let mut belt = UploadStagingBelt::queued(&device, &queue, 1 << 16);
-        // One row of 64 texels of 4 bytes: 256 bytes, of which the payload fills 100.
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+    /// A texture of one row of 64 texels of 4 bytes.
+    fn row_texture(device: &Device) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
                 width: 64,
@@ -1033,44 +1010,92 @@ mod tests {
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
-        });
+        })
+    }
+
+    /// A buffer to read `size` bytes back into.
+    fn readback_buffer(device: &Device, size: u64) -> Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Records copies of the row of each [`row_texture`] into `readback`, one after the other
+    /// from `offset`.
+    fn copy_rows(
+        encoder: &mut CommandEncoder,
+        textures: &[&wgpu::Texture],
+        readback: &Buffer,
+        offset: u64,
+    ) {
+        for (i, texture) in textures.iter().enumerate() {
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: offset + ROW * i as u64,
+                        bytes_per_row: None,
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 64,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    /// The bytes of `readback`, once the queue's work is done.
+    fn read_back(device: &Device, readback: &Buffer) -> Vec<u8> {
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        readback.slice(..).get_mapped_range().unwrap().to_vec()
+    }
+
+    #[test]
+    fn a_texture_upload_counts_its_whole_rows_for_the_chunk_size() {
+        let (device, queue, _gpu) = device();
+        let mut belt = UploadStagingBelt::queued(&device, &queue, 4);
+        let texture = row_texture(&device);
+        let mut encoder = encoder(&device);
+        // 8 bytes of payload in a row of 256.
+        belt.prepare(&device, 8);
+        belt.upload_texture(&mut encoder, &texture, &[1; 8], 4);
+        belt.finish_and_recall_on_submit(&encoder);
+        queue.submit([encoder.finish()]);
+        // The next render sizes new chunks for twice the last render's bytes: the whole row.
+        belt.prepare(&device, 0);
+        assert_eq!(belt.queue_staging().unwrap().ring.chunk_size, 2 * ROW);
+    }
+
+    #[test]
+    fn a_texture_upload_reserves_its_whole_last_row() {
+        let (device, queue, _gpu) = device();
+        let mut belt = UploadStagingBelt::queued(&device, &queue, 1 << 16);
+        // A row of 256 bytes, of which the payload fills 100.
+        let texture = row_texture(&device);
         let other = target(&device);
         let payload = bytes(1, 100);
         let mut encoder = encoder(&device);
+        belt.prepare(&device, 100 + SIZE);
         belt.upload_texture(&mut encoder, &texture, &payload, 4);
         // The next range, in the same chunk, comes after the whole row that the texture copy reads.
         let size = NonZeroU64::new(SIZE).unwrap();
         belt.write_buffer(&mut encoder, &other, 0, size, [&[0xee; SIZE as usize][..]]);
         belt.finish_and_recall_on_submit(&encoder);
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 256 + SIZE,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: None,
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d {
-                width: 64,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-        );
-        encoder.copy_buffer_to_buffer(&other, 0, &readback, 256, SIZE);
+        let readback = readback_buffer(&device, ROW + SIZE);
+        copy_rows(&mut encoder, &[&texture], &readback, 0);
+        encoder.copy_buffer_to_buffer(&other, 0, &readback, ROW, SIZE);
         queue.submit([encoder.finish()]);
-        readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
-        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let read = readback.slice(..).get_mapped_range().unwrap().to_vec();
+        let read = read_back(&device, &readback);
         assert_eq!(read[..100], payload);
         assert_eq!(
             read[100..256],
@@ -1078,6 +1103,194 @@ mod tests {
             "the row's rest is not another range"
         );
         assert_eq!(read[256..], [0xee; SIZE as usize]);
+    }
+
+    /// The bytes that the queue staging's chunks have handed out since they were last reset.
+    fn queued_bytes(belt: &mut UploadStagingBelt) -> u64 {
+        let ring = &belt.queue_staging().unwrap().ring;
+        ring.slots.iter().flatten().map(|slot| slot.used).sum()
+    }
+
+    /// Records a render through `belt` that writes `byte` into the row of `texture` and into each
+    /// of `buffers`, declaring those bytes to `prepare`, and ends it on `encoder`. Returns whether
+    /// it staged through the queue, and the bytes the queue staging handed out for it. The caller
+    /// sizes the chunks so that none is reset during the render.
+    fn stage_render(
+        device: &Device,
+        belt: &mut UploadStagingBelt,
+        encoder: &mut CommandEncoder,
+        texture: Option<&wgpu::Texture>,
+        buffers: &[&Buffer],
+        byte: u8,
+    ) -> (bool, u64) {
+        let size = NonZeroU64::new(SIZE).unwrap();
+        let row = [byte; ROW as usize];
+        let declared = texture.map_or(0, |_| ROW) + SIZE * buffers.len() as u64;
+        belt.prepare(device, declared);
+        let before = queued_bytes(belt);
+        if let Some(texture) = texture {
+            belt.upload_texture(encoder, texture, &row, 4);
+        }
+        for buffer in buffers {
+            belt.write_buffer(encoder, buffer, 0, size, [&row[..SIZE as usize]]);
+        }
+        let queued = queued_bytes(belt)
+            .checked_sub(before)
+            .expect("no chunk is reset during the render");
+        belt.finish_and_recall_on_submit(encoder);
+        (belt.render_queued(), queued)
+    }
+
+    /// The row of `texture`, a [`row_texture`].
+    fn read_row(device: &Device, queue: &Queue, texture: &wgpu::Texture) -> Vec<u8> {
+        let readback = readback_buffer(device, ROW);
+        let mut encoder = encoder(device);
+        copy_rows(&mut encoder, &[texture], &readback, 0);
+        queue.submit([encoder.finish()]);
+        read_back(device, &readback)
+    }
+
+    #[test]
+    fn each_render_stages_all_its_uploads_through_the_staging_its_bytes_pick() {
+        let (device, queue, _gpu) = device();
+        let mut belt = UploadStagingBelt::queued_within(&device, &queue, 1 << 16, ROW + SIZE);
+        let texture = row_texture(&device);
+        let buffers = [target(&device), target(&device)];
+        // A texture row and a buffer: the budget exactly. A texture row and two buffers: over it.
+        // Then within it again: each render decides for itself.
+        for (byte, buffers, through_queue) in [
+            (0x11, &[&buffers[0]][..], true),
+            (0x22, &[&buffers[0], &buffers[1]][..], false),
+            (0x33, &[&buffers[1]][..], true),
+        ] {
+            let mut encoder = encoder(&device);
+            let (queued, queued_bytes) = stage_render(
+                &device,
+                &mut belt,
+                &mut encoder,
+                Some(&texture),
+                buffers,
+                byte,
+            );
+            assert_eq!(queued, through_queue, "render {byte:#x}");
+            let expected = if through_queue { ROW + SIZE } else { 0 };
+            assert_eq!(
+                queued_bytes, expected,
+                "render {byte:#x}: every upload or none"
+            );
+            queue.submit([encoder.finish()]);
+            assert_eq!(read_row(&device, &queue, &texture), [byte; ROW as usize]);
+            assert_eq!(
+                read_buffers(&device, &queue, buffers),
+                vec![vec![byte; SIZE as usize]; buffers.len()]
+            );
+        }
+    }
+
+    #[test]
+    fn renders_through_either_staging_in_one_encoder_keep_their_order() {
+        let (device, queue, _gpu) = device();
+        let mut belt = UploadStagingBelt::queued_within(&device, &queue, 1 << 16, SIZE);
+        let targets = [target(&device), target(&device)];
+        let mut encoder = encoder(&device);
+        // Through the queue, the belt, the queue again, over each other's bytes: each target keeps
+        // the bytes of the last render in the encoder that wrote it.
+        let routes = [
+            stage_render(&device, &mut belt, &mut encoder, None, &[&targets[0]], 0xa1).0,
+            stage_render(
+                &device,
+                &mut belt,
+                &mut encoder,
+                None,
+                &[&targets[0], &targets[1]],
+                0xb2,
+            )
+            .0,
+            stage_render(&device, &mut belt, &mut encoder, None, &[&targets[1]], 0xc3).0,
+        ];
+        assert_eq!(routes, [true, false, true]);
+        queue.submit([encoder.finish()]);
+        assert_eq!(
+            read_buffers(&device, &queue, &[&targets[0], &targets[1]]),
+            [vec![0xb2; SIZE as usize], vec![0xc3; SIZE as usize]]
+        );
+    }
+
+    #[test]
+    fn each_staging_grows_from_the_renders_that_used_it() {
+        let (device, queue, _gpu) = device();
+        let mut belt = UploadStagingBelt::queued_within(&device, &queue, 4, 2 * SIZE);
+        let targets = [(); 4].map(|()| target(&device));
+        let [a, b, c, d] = &targets;
+        let chunk_sizes = |belt: &mut UploadStagingBelt| {
+            let belt_chunk_size = belt.belt_chunk_size();
+            (
+                belt.queue_staging().unwrap().ring.chunk_size,
+                belt_chunk_size,
+            )
+        };
+        let initial = chunk_sizes(&mut belt);
+        // 32 bytes through the queue, in two chunks of 16: the next render sizes the queue's chunks
+        // for 64.
+        let mut first = encoder(&device);
+        let staged = stage_render(&device, &mut belt, &mut first, None, &[a, b], 1);
+        assert_eq!(staged, (true, 2 * SIZE));
+        queue.submit([first.finish()]);
+        let mut second = encoder(&device);
+        stage_render(&device, &mut belt, &mut second, None, &[a, b, c, d], 2);
+        assert_eq!(
+            chunk_sizes(&mut belt),
+            (4 * SIZE, initial.1),
+            "the belt is not resized"
+        );
+        queue.submit([second.finish()]);
+        // 64 bytes through the belt: the next render sizes the belt's chunks for 128.
+        belt.prepare(&device, 0);
+        assert_eq!(
+            chunk_sizes(&mut belt),
+            (4 * SIZE, 8 * SIZE),
+            "the queue is not resized"
+        );
+        // The belt itself is made anew with that size: its first chunk for 32 bytes has 128. (The
+        // old belt holds only chunks of 16 and would make one of 32.)
+        let slice = belt.belt.allocate(
+            NonZeroU64::new(2 * SIZE).unwrap(),
+            NonZeroU64::new(4).unwrap(),
+        );
+        assert_eq!(slice.buffer().size(), 8 * SIZE);
+    }
+
+    /// Records a render through `belt` that declares one buffer's bytes and writes two buffers'.
+    #[cfg(debug_assertions)]
+    fn write_more_than_declared(device: &Device, belt: &mut UploadStagingBelt) {
+        let target = target(device);
+        let size = NonZeroU64::new(SIZE).unwrap();
+        let mut encoder = encoder(device);
+        belt.prepare(device, SIZE);
+        for _ in 0..2 {
+            belt.write_buffer(&mut encoder, &target, 0, size, [&[1; SIZE as usize][..]]);
+        }
+        belt.finish_and_recall_on_submit(&encoder);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the render's uploads wrote other than the bytes `prepare` was told")]
+    fn a_render_that_writes_other_than_it_declared_fails_in_debug_builds() {
+        let (device, queue, _gpu) = device();
+        write_more_than_declared(
+            &device,
+            &mut UploadStagingBelt::queued(&device, &queue, 1 << 16),
+        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the render's uploads wrote other than the bytes `prepare` was told")]
+    fn a_render_through_the_belt_alone_that_writes_other_than_it_declared_fails_too() {
+        let (device, queue, _gpu) = device();
+        // Natively, this stages through the belt alone.
+        write_more_than_declared(&device, &mut UploadStagingBelt::new(&device, &queue));
     }
 
     #[test]
@@ -1136,11 +1349,15 @@ mod tests {
     }
 
     fn render_target(device: &Device) -> wgpu::Texture {
+        sized_target(device, 1, 1)
+    }
+
+    fn sized_target(device: &Device, width: u32, height: u32) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
-                width: 1,
-                height: 1,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -1164,11 +1381,34 @@ mod tests {
         let mut scene = Scene::new(1, 1);
         scene.set_paint(color);
         scene.fill_rect(&Rect::new(0.0, 0.0, 1.0, 1.0));
+        render_into(device, renderer, resources, target, &scene)
+    }
+
+    /// Records a render of `scene` into `target` into a new encoder.
+    fn render_into(
+        device: &Device,
+        renderer: &mut Renderer,
+        resources: &mut Resources,
+        target: &wgpu::Texture,
+        scene: &Scene,
+    ) -> CommandEncoder {
+        render_into_at(device, renderer, resources, target, scene, (0, 0))
+    }
+
+    /// Records a render of `scene` into `target`, its origin at `offset`, into a new encoder.
+    fn render_into_at(
+        device: &Device,
+        renderer: &mut Renderer,
+        resources: &mut Resources,
+        target: &wgpu::Texture,
+        scene: &Scene,
+        offset: (i32, i32),
+    ) -> CommandEncoder {
         let mut encoder = encoder(device);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         renderer
             .render(
-                &scene,
+                scene,
                 resources,
                 &mut encoder,
                 RenderTarget {
@@ -1176,10 +1416,121 @@ mod tests {
                     depth_view: None,
                 },
                 &TextureBindings::new(),
-                RenderOptions::default(),
+                RenderOptions {
+                    offset,
+                    ..RenderOptions::default()
+                },
             )
             .unwrap();
         encoder
+    }
+
+    #[test]
+    fn a_render_at_a_new_size_counts_the_view_config_it_uploads() {
+        let (device, queue, _gpu) = device();
+        // Made for a 1x1 target: its first render at 2x2 uploads the view config, the next doesn't.
+        let (mut renderer, mut resources) = queued_renderer(&device, &queue, 1 << 16);
+        let mut scene = Scene::new(2, 2);
+        scene.set_paint(RED);
+        scene.fill_rect(&Rect::new(0.0, 0.0, 2.0, 2.0));
+        let target = sized_target(&device, 2, 2);
+        let mut declared = Vec::new();
+        for _ in 0..2 {
+            let encoder = render_into(&device, &mut renderer, &mut resources, &target, &scene);
+            let (bytes, written) = renderer.resources.staging_belt.render_bytes();
+            assert_eq!(bytes, written, "declared and written");
+            declared.push(bytes);
+            queue.submit([encoder.finish()]);
+        }
+        assert_eq!(declared[0] - declared[1], SIZE_OF_CONFIG.get());
+    }
+
+    #[test]
+    fn a_render_counts_its_paints_filter_data_and_gradient_ramps_and_a_new_offset() {
+        let (device, queue, _gpu) = device();
+        let (mut renderer, mut resources) = queued_renderer(&device, &queue, 1 << 16);
+        // A gradient (an encoded paint and its ramps), a filter layer (filter data) and an
+        // antialiased shape (alphas), well inside the target at either offset.
+        let mut scene = Scene::new(16, 16);
+        scene.set_paint(Gradient::new_linear((0.0, 0.0), (16.0, 0.0)).with_stops([RED, BLUE]));
+        scene.fill_rect(&Rect::new(0.0, 0.0, 16.0, 8.0));
+        scene.push_filter_layer(Filter::from_primitive(FilterPrimitive::gaussian_blur(
+            1.0,
+            EdgeMode::None,
+        )));
+        scene.set_paint(RED);
+        scene.fill_path(&Circle::new((8.0, 12.0), 3.0).to_path(0.1));
+        scene.pop_layer();
+        let target = sized_target(&device, 32, 32);
+        // The first render uploads the ramps and the view config (a new size), the second neither,
+        // the third the view config again (a new offset).
+        let mut declared = Vec::new();
+        for offset in [(0, 0), (0, 0), (3, 5)] {
+            let encoder = render_into_at(
+                &device,
+                &mut renderer,
+                &mut resources,
+                &target,
+                &scene,
+                offset,
+            );
+            let (bytes, written) = renderer.resources.staging_belt.render_bytes();
+            assert_eq!(bytes, written, "offset {offset:?}: declared and written");
+            declared.push(bytes);
+            queue.submit([encoder.finish()]);
+        }
+        let config = SIZE_OF_CONFIG.get();
+        assert!(
+            declared[0] > declared[1] + config,
+            "the ramps: {declared:?}"
+        );
+        assert_eq!(
+            declared[2],
+            declared[1] + config,
+            "the view config: {declared:?}"
+        );
+    }
+
+    #[test]
+    fn a_render_picks_its_staging_by_the_bytes_it_writes_not_the_rows_it_reserves() {
+        const BUDGET: u64 = 4096;
+        let (device, queue, _gpu) = device();
+        // An antialiased circle: its alpha mask is a few bytes in a data texture whose rows are far
+        // wider than the budget.
+        let mut scene = Scene::new(1, 1);
+        scene.set_paint(RED);
+        scene.fill_path(&Circle::new((0.5, 0.5), 0.4).to_path(0.01));
+        let mut pixels = Vec::new();
+        for (budget, through_queue) in [(BUDGET, true), (0, false)] {
+            let (mut renderer, mut resources) = queued_renderer(&device, &queue, 1);
+            // One chunk takes the whole render.
+            renderer.resources.staging_belt =
+                UploadStagingBelt::queued_within(&device, &queue, 1 << 20, budget);
+            let target = render_target(&device);
+            let encoder = render_into(&device, &mut renderer, &mut resources, &target, &scene);
+            let staging_belt = &mut renderer.resources.staging_belt;
+            assert_eq!(
+                staging_belt.render_queued(),
+                through_queue,
+                "budget {budget}"
+            );
+            let reserved = queued_bytes(staging_belt);
+            if through_queue {
+                assert!(reserved > BUDGET, "{reserved} bytes reserved: whole rows");
+            } else {
+                assert_eq!(reserved, 0, "nothing through the queue");
+            }
+            queue.submit([encoder.finish()]);
+            pixels.extend(read_pixels(&device, &queue, &[&target]));
+        }
+        assert_eq!(
+            pixels[0], pixels[1],
+            "the same pixel through either staging"
+        );
+        assert!(
+            pixels[0][0] > 0 && pixels[0][0] < 255,
+            "partly covered: {pixels:?}"
+        );
     }
 
     /// The pixel of each 1x1 target.

@@ -46,18 +46,41 @@ pub(crate) struct StripBufferArena {
 /// Staging for the data a render uploads (strips, alphas, encoded paints, filter data, the view
 /// config).
 ///
-/// A [`StagingBelt`], whose chunks are mapped; on the browser's WebGPU backend, a
-/// [`QueueStaging`], which maps nothing (see there for why).
+/// A [`StagingBelt`], whose chunks are mapped. On the browser's WebGPU backend also a
+/// [`QueueStaging`], which maps nothing (see there for why). There each render stages all its
+/// uploads through one of them, picked by the bytes they write: the queue if those are within
+/// [`QUEUE_STAGING_BUDGET`], the belt otherwise.
 #[derive(Debug)]
 pub(crate) struct UploadStagingBelt {
     pub(crate) belt: StagingBelt,
+    /// The belt's chunk size.
     capacity: u64,
+    /// The bytes the current render's uploads have reserved so far, whole texture rows included.
     frame_allocated: u64,
+    /// The bytes the current render's uploads write, as [`prepare`](Self::prepare) was told.
+    render_declared: u64,
+    /// The bytes the current render's uploads have written so far.
+    render_written: u64,
     /// The device's `max_buffer_size`, read once: on the browser's WebGPU backend, reading the
     /// limits goes through JavaScript for each of them.
     max_buffer_size: u64,
     queued: Option<QueueStaging>,
+    /// A render whose uploads write at most this many bytes stages them through `queued`.
+    queue_budget: u64,
+    /// Whether the current render stages through `queued`.
+    render_queued: bool,
 }
+
+/// On the browser's WebGPU backend, a render that stages at most this many bytes stages them
+/// through the queue, and one that stages more through the mapped belt. (Buffers a pass creates
+/// with its data, such as instance buffers, are not staged and not counted.)
+///
+/// There `queue.write_buffer` costs CPU time for each byte it copies. The belt costs a fixed amount
+/// for each render that uses it (getting each chunk's mapped range, unmapping the chunk and mapping
+/// it again), and less for each byte. In Chrome the two cost about the same near 256 KiB a render.
+/// A render takes one staging for all its uploads: one that split them would pay the fixed cost
+/// and the dearer bytes both.
+const QUEUE_STAGING_BUDGET: u64 = 256 * 1024;
 
 /// Copies `slices`, back to back, into the mapped `view`, and returns their total length.
 fn fill<'a>(view: &mut BufferViewMut, slices: impl IntoIterator<Item = &'a [u8]>) -> usize {
@@ -93,36 +116,74 @@ fn is_browser_webgpu(device: &Device) -> bool {
 }
 
 impl UploadStagingBelt {
-    /// Stages through the queue on the browser's WebGPU backend, and through mapped buffers
-    /// elsewhere. This is the one place that decides.
+    /// On the browser's WebGPU backend, stages a render through the queue if its uploads write at
+    /// most [`QUEUE_STAGING_BUDGET`] bytes, and through mapped buffers otherwise; elsewhere, every
+    /// render through mapped buffers. This is the one place that decides the backend's mode.
     pub(crate) fn new(device: &Device, queue: &Queue) -> Self {
         let queued = is_browser_webgpu(device).then(|| QueueStaging::new(device, queue));
-        Self::with(device, queued)
+        Self::with(device, queued, QUEUE_STAGING_BUDGET)
     }
 
-    /// Stages through the queue whatever the backend, in chunks of at least `chunk_size` bytes.
+    /// Stages every render through the queue whatever the backend, in chunks of at least
+    /// `chunk_size` bytes.
     #[cfg(test)]
     pub(crate) fn queued(device: &Device, queue: &Queue, chunk_size: u64) -> Self {
+        Self::queued_within(device, queue, chunk_size, u64::MAX)
+    }
+
+    /// Stages a render through the queue whatever the backend if its uploads write at most
+    /// `budget` bytes, in chunks of at least `chunk_size` bytes, and through mapped buffers
+    /// otherwise.
+    #[cfg(test)]
+    pub(crate) fn queued_within(
+        device: &Device,
+        queue: &Queue,
+        chunk_size: u64,
+        budget: u64,
+    ) -> Self {
         Self::with(
             device,
             Some(QueueStaging::with_chunk_size(device, queue, chunk_size)),
+            budget,
         )
     }
 
-    fn with(device: &Device, queued: Option<QueueStaging>) -> Self {
+    fn with(device: &Device, queued: Option<QueueStaging>, queue_budget: u64) -> Self {
         Self {
             belt: StagingBelt::new(device.clone(), COPY_BUFFER_ALIGNMENT),
             capacity: COPY_BUFFER_ALIGNMENT,
             frame_allocated: 0,
+            render_declared: 0,
+            render_written: 0,
             max_buffer_size: device.limits().max_buffer_size,
             queued,
+            queue_budget,
+            render_queued: false,
         }
     }
 
-    /// The queue staging, if uploads go through it.
+    /// The queue staging, if there is one.
     #[cfg(test)]
     pub(crate) fn queue_staging(&mut self) -> Option<&mut QueueStaging> {
         self.queued.as_mut()
+    }
+
+    /// The size of the belt's new chunks.
+    #[cfg(test)]
+    pub(crate) fn belt_chunk_size(&self) -> u64 {
+        self.capacity
+    }
+
+    /// Whether the current render stages through the queue.
+    #[cfg(test)]
+    pub(crate) fn render_queued(&self) -> bool {
+        self.render_queued
+    }
+
+    /// The bytes the current render declared to `prepare`, and the bytes its uploads wrote.
+    #[cfg(test)]
+    pub(crate) fn render_bytes(&self) -> (u64, u64) {
+        (self.render_declared, self.render_written)
     }
 
     /// Starts a render. With queue staging, takes back the chunks of renders whose work is done.
@@ -133,24 +194,51 @@ impl UploadStagingBelt {
         }
     }
 
-    pub(crate) fn prepare(&mut self, device: &Device) {
-        let max_buffer_size = self.max_buffer_size;
-        if self.frame_allocated > self.capacity && self.capacity < max_buffer_size {
-            self.capacity = (self.frame_allocated * 2).min(max_buffer_size);
-            match &mut self.queued {
-                Some(queued) => queued.grow_chunk_size(self.capacity),
-                None => self.belt = StagingBelt::new(device.clone(), self.capacity),
+    /// Starts the uploads of a render that will write `upload_bytes` bytes, and picks the staging
+    /// they go through. First sizes the staging the last render used for twice the bytes that
+    /// render reserved.
+    pub(crate) fn prepare(&mut self, device: &Device, upload_bytes: u64) {
+        let wanted = (self.frame_allocated * 2).min(self.max_buffer_size);
+        match &mut self.queued {
+            Some(queued) if self.render_queued => queued.grow_chunk_size(wanted),
+            _ => {
+                if self.frame_allocated > self.capacity && self.capacity < self.max_buffer_size {
+                    self.capacity = wanted;
+                    self.belt = StagingBelt::new(device.clone(), self.capacity);
+                }
             }
         }
         self.frame_allocated = 0;
+        self.render_declared = upload_bytes;
+        self.render_written = 0;
+        self.render_queued = self.queued.is_some() && upload_bytes <= self.queue_budget;
     }
 
     /// Ends the render's staging on `encoder`. Its chunks are used again once the encoder's work
-    /// is done.
+    /// is done. If the encoder, or the command buffer finished from it, is dropped without being
+    /// submitted, the queue staging's chunks are given back then; the belt's are not, since wgpu's
+    /// belt recalls its chunks only on submit. A staging the render did not use makes no calls.
     pub(crate) fn finish_and_recall_on_submit(&mut self, encoder: &CommandEncoder) {
-        match &mut self.queued {
-            Some(queued) => queued.finish(encoder),
-            None => self.belt.finish_and_recall_on_submit(encoder),
+        debug_assert_eq!(
+            self.render_written, self.render_declared,
+            "the render's uploads wrote other than the bytes `prepare` was told: \
+             `GpuResources::upload_bytes` must count every upload of a render"
+        );
+        if let Some(queued) = &mut self.queued {
+            queued.finish(encoder);
+        }
+        self.belt.finish_and_recall_on_submit(encoder);
+    }
+
+    /// Counts an upload that reserves `reserved` bytes and writes `written` of them into the
+    /// render's totals, and returns the queue staging if the render stages through it.
+    fn staging_for(&mut self, reserved: NonZeroU64, written: usize) -> Option<&mut QueueStaging> {
+        self.frame_allocated += reserved.get();
+        self.render_written += written as u64;
+        if self.render_queued {
+            self.queued.as_mut()
+        } else {
+            None
         }
     }
 
@@ -163,8 +251,7 @@ impl UploadStagingBelt {
         size: NonZeroU64,
         slices: impl IntoIterator<Item = &'a [u8]>,
     ) {
-        self.frame_allocated += size.get();
-        let len = match &mut self.queued {
+        let len = match self.staging_for(size, size.get() as usize) {
             Some(queued) => {
                 let (chunk, chunk_offset, len) = queued.write(size, COPY_BUFFER_ALIGNMENT, slices);
                 encoder.copy_buffer_to_buffer(&chunk, chunk_offset, target, offset, size.get());
@@ -203,8 +290,7 @@ impl UploadStagingBelt {
         let bytes_per_row = texture.width() * bytes_per_texel;
         let rows = data_len.div_ceil(bytes_per_row as usize) as u32;
         let size = NonZeroU64::new(u64::from(rows) * u64::from(bytes_per_row)).unwrap();
-        self.frame_allocated += size.get();
-        let (buffer, buffer_offset, len) = match &mut self.queued {
+        let (buffer, buffer_offset, len) = match self.staging_for(size, data_len) {
             Some(queued) => {
                 let alignment = u64::from(bytes_per_texel).max(COPY_BUFFER_ALIGNMENT);
                 queued.write(size, alignment, chunks)
@@ -866,7 +952,7 @@ impl GpuResources {
     /// Prepare GPU buffers for rendering, given alphas.
     ///
     /// Specifically, updates the alpha texture with `alphas` and the config buffer when
-    /// the rendering size changes.
+    /// the rendering size changes. `strip_bytes` is what the render's strip passes will upload.
     pub(crate) fn prepare(
         &mut self,
         device: &Device,
@@ -879,9 +965,19 @@ impl GpuResources {
         scene_offset: (i32, i32),
         paint_idxs: &[u32],
         filter_context: &FilterContext,
+        strip_bytes: u64,
     ) -> Result<(), RenderError> {
         let resource_texture_dimension_2d = self.resource_texture_dimension_2d;
-        self.staging_belt.prepare(device);
+        let upload_bytes = self.upload_bytes(
+            gradient_cache,
+            encoded_paints,
+            alphas,
+            new_render_size,
+            scene_offset,
+            paint_idxs,
+            filter_context,
+        ) + strip_bytes;
+        self.staging_belt.prepare(device, upload_bytes);
         self.maybe_resize_alphas_tex(device, alphas.len())?;
         self.maybe_resize_encoded_paints_tex(device, programs, paint_idxs)?;
         self.maybe_resize_filter_tex(device, programs, filter_context)?;
@@ -905,6 +1001,40 @@ impl GpuResources {
         }
 
         Ok(())
+    }
+
+    /// The bytes that [`prepare`](Self::prepare)'s uploads will write, under the conditions they
+    /// check: the view config when the size or offset changes, the alphas, the encoded paints, the
+    /// filter data, and the gradient ramps when they changed.
+    fn upload_bytes(
+        &self,
+        gradient_cache: &GradientRampCache,
+        encoded_paints: &[GpuEncodedPaint],
+        alphas: &[u8],
+        new_render_size: &RenderSize,
+        scene_offset: (i32, i32),
+        paint_idxs: &[u32],
+        filter_context: &FilterContext,
+    ) -> u64 {
+        let config = if self.render_size != *new_render_size || self.scene_offset != scene_offset {
+            SIZE_OF_CONFIG.get()
+        } else {
+            0
+        };
+        let encoded_paints = match paint_idxs.last() {
+            Some(&texels) if !encoded_paints.is_empty() => {
+                u64::from(texels)
+                    * u64::from(self.encoded_paints_texture.format().bytes_per_texel())
+            }
+            _ => 0,
+        };
+        let filter = filter_context.as_bytes().len();
+        let gradient = if gradient_cache.has_changed() {
+            gradient_cache.luts().len()
+        } else {
+            0
+        };
+        config + alphas.len() as u64 + encoded_paints + filter as u64 + gradient as u64
     }
 
     /// Update the alpha texture size if needed.

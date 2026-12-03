@@ -45,9 +45,9 @@ preprocessing and GPU rendering:
   includes the required Vello GPU shaders.
 - `wgpu_default` (enabled by default): Enables wgpu with its default hardware
   backends (such as Vulkan, Metal, and DX12).
-- `webgpu` (enabled by `wgpu_default`): On the browser's WebGPU backend, stages
-  uploads through the queue instead of through mapped buffers. Enables wgpu's
-  `webgpu` feature.
+- `webgpu` (enabled by `wgpu_default`): On the browser's WebGPU backend, a render
+  that stages at most 256 KiB of data stages it through the queue instead of
+  through mapped buffers. Enables wgpu's `webgpu` feature.
 - `text` (enabled by default): Enables glyph rendering ([`Scene::glyph_run`]).
 - `all_shader_features` (enabled by default): Enables all optional shader
   features.
