@@ -20,6 +20,7 @@ This release has an [MSRV][] of 1.89.
 
 - Non-isolated clips (`push_clip_path` and `push_clip_rect`) now constrain the visible area instead of each drawn path. Filters near the edge of a clip take the content outside it into account, and filters and destructive blend modes no longer affect pixels outside it. ([#2113][] by [@LaurenzV][])
 - Breaking change: `pop_clip` panics for a clip pushed outside the current layer, and `pop_layer` panics while clips pushed inside the layer are still active. ([#2113][] by [@LaurenzV][])
+- On the browser's WebGPU backend, a wgpu render that stages at most 256 KiB of data (strips, alphas, paints and the like) stages it through the queue (`Queue::write_buffer` into reusable buffers) instead of through mapped buffers, which the renderer had to unmap and map again on every submit. A render that stages more still goes through mapped buffers, which cost less per byte. This needs the new `webgpu` feature, which `wgpu_default` enables. (by [@AdrianEddy][])
 
 ## [0.5.0][] - 2026-12-07
 
