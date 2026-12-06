@@ -267,7 +267,7 @@ jobs:
       - name: install wasm-bindgen
         uses: taiki-e/install-action@v2
         with:
-          tool: wasm-bindgen@0.2.115
+          tool: wasm-bindgen@0.2.127
 
       - name: restore cache
         uses: Swatinem/rust-cache@v2
@@ -514,7 +514,7 @@ jobs:
       - name: install wasm-bindgen
         uses: taiki-e/install-action@v2
         with:
-          tool: wasm-bindgen@0.2.115
+          tool: wasm-bindgen@0.2.127
 
       - name: Run vello_tests on Chrome
         # We need to run in release mode, because otherwise wasm_parser can't read the

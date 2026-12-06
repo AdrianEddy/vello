@@ -455,6 +455,7 @@ impl WgpuEngine {
                         base_array_layer: 0,
                         array_layer_count: None,
                         format: Some(format),
+                        swizzle: wgpu::TextureComponentSwizzle::default(),
                     });
                     queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
@@ -964,6 +965,7 @@ impl BindMap {
                     base_array_layer: 0,
                     array_layer_count: None,
                     format: Some(proxy.format.to_wgpu()),
+                    swizzle: wgpu::TextureComponentSwizzle::default(),
                 });
                 vacant.insert((texture, texture_view))
             }
@@ -1154,6 +1156,7 @@ impl<'a> TransientBindMap<'a> {
                             base_array_layer: 0,
                             array_layer_count: None,
                             format: Some(proxy.format.to_wgpu()),
+                            swizzle: wgpu::TextureComponentSwizzle::default(),
                         });
                         v.insert((texture, texture_view));
                     }

@@ -154,8 +154,8 @@ vello_test_support = { path = "vello_tests/test_support" }
 
 # NOTE: The wgpu and naga versions should be kept in sync, and make sure to keep this
 # in sync with the version badge in README.md and research/vello_research/README.md
-wgpu = { version = "30.0.0", default-features = false, features = ["std", "wgsl"] }
-naga = { version = "30.0.0", default-features = false }
+wgpu = { version = "31.0.0", default-features = false, features = ["std", "wgsl"] }
+naga = { version = "31.0.0", default-features = false }
 log = "0.4.29"
 image = { version = "0.25.10", default-features = false }
 
