@@ -25,6 +25,7 @@ This release has an [MSRV][] of 1.89.
 - Breaking change: `DrawSink` and `GlyphRenderer` no longer keep drawing state. `DrawSink::fill` takes a `FillDraw` and replaces `set_transform`, `set_paint`, `set_paint_transform`, `fill_path` and `fill_rect`. `push_clip_layer` and `push_clip` take a `Clip` and a transform, `push_clip` replaces `push_clip_path` and `push_clip_rect`, and `pop_clip_path` has been renamed to `pop_clip`. `GlyphRenderer::stroke` takes a `StrokeDraw` and replaces `stroke_path`, and the state methods of `GlyphRenderer` have been removed. ([#2121][] by [@LaurenzV][])
 - Breaking change: `GlyphRunBuilder::new` takes the paint of the run as a `PaintRef` instead of its paint transform. `AtlasPaint` has been removed, `AtlasCommand` records the paint and transform of each command, and `AtlasCommand::PopClipPath` has been renamed to `PopClip`. ([#2121][] by [@LaurenzV][])
 - `GlyphAtlas::insert` and `insert_entry` assert in debug builds that the glyph isn't cached yet. ([#2156][] by [@AdrianEddy][])
+- Bitmap glyphs are cached in the glyph atlas whatever the run's transform and font size, so rotated, skewed, mirrored and large ones are no longer decoded on every draw. `GlyphCacheConfig::max_cached_font_size` no longer applies to them. (by [@AdrianEddy][])
 
 ### Fixed
 
