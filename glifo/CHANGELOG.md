@@ -28,6 +28,7 @@ This release has an [MSRV][] of 1.89.
 - Breaking change: `GlyphRunBuilder::new` takes the paint of the run as a `PaintRef` instead of its paint transform. `AtlasPaint` has been removed, `AtlasCommand` records the paint and transform of each command, and `AtlasCommand::PopClipPath` has been renamed to `PopClip`. ([#2121][] by [@LaurenzV][])
 - Breaking change: `AtlasCommand::FillPath` has the `CoverageTransfer` of the fill, and `GlyphCacheKey` has a `coverage_transfer` field. `AtlasCommandRecorder` records a rectangle with a transfer other than the identity as a `FillPath`. ([#2165][] by [@AdrianEddy][])
 - `GlyphAtlas::insert` and `insert_entry` assert in debug builds that the glyph isn't cached yet. ([#2156][] by [@AdrianEddy][])
+- Bitmap glyphs are cached in the glyph atlas whatever the run's transform and font size, so rotated, skewed, mirrored and large ones are no longer decoded on every draw. `GlyphCacheConfig::max_cached_font_size` no longer applies to them. (by [@AdrianEddy][])
 
 ### Fixed
 
