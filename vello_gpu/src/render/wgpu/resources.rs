@@ -690,6 +690,7 @@ impl GpuResources {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         texture.create_view(&TextureViewDescriptor::default())
@@ -883,6 +884,7 @@ impl GpuResources {
             format: format.into(),
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -903,6 +905,7 @@ impl GpuResources {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -922,6 +925,7 @@ impl GpuResources {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         texture.create_view(&TextureViewDescriptor::default())
     }
