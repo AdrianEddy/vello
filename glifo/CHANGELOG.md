@@ -18,6 +18,7 @@ This release has an [MSRV][] of 1.89.
 - `GlyphRunBuilder::coverage_transfer`, which maps the coverage of filled outline glyphs through a `CoverageTransfer` (re-exported from `vello_common`). Each distinct transfer is cached separately. ([#2165][] by [@AdrianEddy][])
 - `GlyphAtlas::mark_used`, which renderers call for every cached glyph that a scene they render draws, so that rendering a scene keeps its glyphs cached. ([#2156][] by [@AdrianEddy][])
 - `GlyphAtlas::evict_unused`, which renderers call to make room for an image that doesn't fit into the atlas, by evicting the glyphs that recent frames didn't use. ([#2157][] by [@AdrianEddy][])
+- `GlyphMaintenance`, which selects whether a renderer runs glyph cache maintenance after every render or only when asked to. ([#1788][] by [@AdrianEddy][])
 
 ### Changed
 
@@ -137,6 +138,7 @@ Glifo moved to the Vello repo in [#1539][] and was prepared for release by [@con
 [#1672]: https://github.com/linebender/vello/pull/1672
 [#1774]: https://github.com/linebender/vello/pull/1774
 [#1785]: https://github.com/linebender/vello/pull/1785
+[#1788]: https://github.com/linebender/vello/pull/1788
 [#1890]: https://github.com/linebender/vello/pull/1890
 [#1936]: https://github.com/linebender/vello/pull/1936
 [#1939]: https://github.com/linebender/vello/pull/1939

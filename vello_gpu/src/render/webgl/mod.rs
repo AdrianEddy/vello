@@ -55,8 +55,6 @@ use crate::{
 };
 use alloc::vec::Vec;
 use atlas::write_pixmap_to_atlas;
-#[cfg(feature = "text")]
-use glifo::PendingClearRect;
 use passes::{WebGlPrograms, WebGlRendererContext};
 use resources::{WebGlResources, create_webgl_resources};
 use vello_common::color::{AlphaColor, Srgb};
@@ -176,22 +174,23 @@ impl WebGlRenderer {
     ///
     /// Pixmap images drawn by the scene are uploaded into the renderer's image atlas, and stay
     /// there until they haven't been drawn for a number of renders, or the atlas is full and the
-    /// scene doesn't draw them. If that doesn't make enough room, cached glyphs that the scene
-    /// doesn't draw are evicted too, the least recently used first; scenes that draw them must be
-    /// encoded again. This returns [`WebGlError::Render`] containing
-    /// [`RenderError::PixmapAtlasAllocation`] if a pixmap doesn't fit even then, and retrying the
-    /// same scene evicts the glyphs of other scenes again each time. Prefer external textures
-    /// where possible: pixmaps are uploaded again for every new `Arc<Pixmap>`, must each fit into
-    /// a single atlas page, and are only sampled by the texture hardware when they use pad extend.
-    /// With other extend modes, they are sampled in the shader and require the
+    /// scene doesn't draw them. If that doesn't make enough room, cached glyphs that no scene has
+    /// used since the last glyph cache maintenance pass (by default, the previous render) are
+    /// evicted too, the least recently used first; scenes that draw them must be encoded again.
+    /// This returns [`WebGlError::Render`] containing [`RenderError::PixmapAtlasAllocation`] if a
+    /// pixmap doesn't fit even then. With the default maintenance, a pass after every render,
+    /// retrying the same scene evicts the glyphs of other scenes again each time. Prefer external
+    /// textures where possible: pixmaps are uploaded again for every new `Arc<Pixmap>`, must each
+    /// fit into a single atlas page, and are only sampled by the texture hardware when they use
+    /// pad extend. With other extend modes, they are sampled in the shader and require the
     /// `full_image_support` feature.
     ///
     /// Rendering a scene keeps the cached glyphs that it draws in the glyph atlas, as encoding it
-    /// does. Glyphs that no scene has drawn for a number of renders are evicted, and a render that
-    /// fails after writing the scene's glyphs into the atlas counts as a render too. Rendering a
-    /// scene that draws an evicted glyph returns [`WebGlError::Render`] containing
-    /// [`RenderError::MissingAtlasEntry`], or draws another glyph that took its place; such a scene
-    /// must be encoded again.
+    /// does. Glyphs that no scene has drawn for a number of glyph cache maintenance passes (one per
+    /// render by default) are evicted, and a render that fails after writing the scene's glyphs
+    /// into the atlas counts as a render too. Rendering a scene that draws an evicted glyph returns
+    /// [`WebGlError::Render`] containing [`RenderError::MissingAtlasEntry`], or draws another glyph
+    /// that took its place; such a scene must be encoded again.
     ///
     /// [`TextureId`]: vello_common::TextureId
     /// [`RenderError::MissingTextureBinding`]: crate::RenderError::MissingTextureBinding
@@ -205,6 +204,8 @@ impl WebGlRenderer {
         texture_bindings: &WebGlTextureBindings,
         options: WebGlRenderOptions,
     ) -> Result<(), WebGlError> {
+        #[cfg(feature = "text")]
+        self.clear_evicted_glyphs(resources);
         #[cfg(feature = "text")]
         resources.before_render(
             self,
@@ -275,9 +276,7 @@ impl WebGlRenderer {
         // The glyph cache ages on a render that fails here too. Otherwise the glyphs that a failing
         // scene cached would never become old enough to be evicted.
         #[cfg(feature = "text")]
-        // TODO: We should sort the rectangles once by atlas
-        // page and then clear per atlas page instead of per rect.
-        resources.after_render(self, clear_atlas_region)?;
+        resources.after_render();
 
         result
     }
@@ -525,21 +524,46 @@ impl WebGlRenderer {
 
         Ok(())
     }
-}
 
-#[cfg(feature = "text")]
-fn clear_atlas_region(
-    renderer: &mut WebGlRenderer,
-    rect: &PendingClearRect,
-) -> Result<(), WebGlError> {
-    // TODO: Similarly to wgpu, maybe this can be done in a more effective
-    // way?
-    renderer.clear_atlas_region(
-        AtlasId::new(rect.page_index),
-        [rect.x, rect.y],
-        rect.width,
-        rect.height,
-    )?;
+    /// Clear the atlas regions of the glyphs evicted since the previous render.
+    ///
+    /// Glyphs encoded since then may have been allocated into these regions, and this render
+    /// writes them into the atlas, so this must run first.
+    #[cfg(feature = "text")]
+    fn clear_evicted_glyphs(&mut self, resources: &mut Resources) {
+        let regions = &mut self.scene_preparer.scratch_buffers.evicted_glyph_regions;
+        regions.extend(resources.drain_evicted_glyph_regions());
+        if regions.is_empty() {
+            return;
+        }
+        regions.sort_unstable_by_key(|region| region.page_index);
 
-    Ok(())
+        self.gl.enable(WebGl2RenderingContext::SCISSOR_TEST);
+        self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+        for page in regions.chunk_by(|a, b| a.page_index == b.page_index) {
+            // A page without a texture has never been written to.
+            let Some(target) = self
+                .resources
+                .atlas_targets
+                .get(page[0].page_index as usize)
+            else {
+                continue;
+            };
+            self.gl.bind_framebuffer(
+                WebGl2RenderingContext::FRAMEBUFFER,
+                Some(&target.framebuffer),
+            );
+            for region in page {
+                self.gl.scissor(
+                    i32::from(region.x),
+                    i32::from(region.y),
+                    i32::from(region.width),
+                    i32::from(region.height),
+                );
+                self.gl.clear(WebGl2RenderingContext::COLOR_BUFFER_BIT);
+            }
+        }
+        self.gl.disable(WebGl2RenderingContext::SCISSOR_TEST);
+        regions.clear();
+    }
 }
