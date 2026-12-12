@@ -148,7 +148,8 @@ impl MetalImporter {
             height: height as u32,
             depth_or_array_layers: 1,
         };
-        // SAFETY: `mtl_texture` is retained and was created with `format.metal` at `size`.
+        // SAFETY: `mtl_texture` is retained, was created with `format.metal` at `size`, and
+        // holds the decoded plane.
         let texture = unsafe { wrap_metal_texture(&self.device, mtl_texture, format.wgpu, size) };
         Ok((cv_tex, texture))
     }
@@ -173,8 +174,8 @@ const NV12_UV: PlaneFormat = PlaneFormat {
 ///
 /// # Safety
 ///
-/// `mtl_texture` must be a 2D, single-mip texture matching `format` and `size`. Its
-/// retain is handed over to wgpu.
+/// `mtl_texture` must be a 2D, single-mip texture matching `format` and `size`, with
+/// defined contents. Its retain is handed over to wgpu.
 unsafe fn wrap_metal_texture(
     device: &wgpu::Device,
     mtl_texture: objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLTexture>>,
@@ -210,12 +211,14 @@ unsafe fn wrap_metal_texture(
         view_formats: &[],
         texture_binding_view_dimension: None,
     };
-    // SAFETY: `hal_texture` was just created to match `descriptor`.
+    // SAFETY: `hal_texture` was just created to match `descriptor`, and its contents are
+    // defined (the caller guarantees it), so it is passed as cleared.
     unsafe {
         device.create_texture_from_hal::<wgpu::hal::api::Metal>(
             hal_texture,
             &descriptor,
             wgpu::TextureUses::RESOURCE,
+            true,
         )
     }
 }
