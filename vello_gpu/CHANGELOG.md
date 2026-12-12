@@ -38,6 +38,7 @@ This release has an [MSRV][] of 1.89.
 - A render that fails after writing the scene's glyphs into the glyph atlas now ages the glyph cache like any other render, so that glyphs cached by a render that failed can be evicted once later renders no longer draw them. ([#2156][] by [@AdrianEddy][])
 - Rendering a scene keeps the cached glyphs that it draws in the glyph atlas, so that a scene encoded once and rendered every frame no longer fails with `RenderError::MissingAtlasEntry`, or draws other glyphs, after 65 to 128 renders. A scene that draws a glyph that is no longer cached now also fails with `RenderError::MissingAtlasEntry` when a pixmap took its slot. ([#2156][] by [@AdrianEddy][])
 - `ClearSettings::Rects` uses the unquantized premultiplied color, as `ClearSettings::Viewport` does, instead of an 8-bit approximation. ([#2154][] by [@AdrianEddy][])
+- Content past the right or bottom edge of a scene is no longer drawn up to the next tile boundary when that edge lies inside the target. ([#2153][] by [@AdrianEddy][])
 
 ## [0.5.0][] - 2026-12-07
 
@@ -540,6 +541,7 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#2113]: https://github.com/linebender/vello/pull/2113
 [#2121]: https://github.com/linebender/vello/pull/2121
 [#2150]: https://github.com/linebender/vello/pull/2150
+[#2153]: https://github.com/linebender/vello/pull/2153
 [#2154]: https://github.com/linebender/vello/pull/2154
 [#2156]: https://github.com/linebender/vello/pull/2156
 [#2158]: https://github.com/linebender/vello/pull/2158
