@@ -11,7 +11,7 @@ The build needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` CLI v
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.115 --locked --force
+cargo install wasm-bindgen-cli --version 0.2.127 --locked --force
 ```
 
 Then build and serve:

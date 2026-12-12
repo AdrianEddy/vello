@@ -38,7 +38,7 @@ enum InnerError {
     Parse(#[from] wgsl::ParseError),
 
     #[error("failed to validate shader")]
-    Validate(#[from] WithSpan<ValidationError>),
+    Validate(#[from] Box<WithSpan<ValidationError>>),
 
     #[error("missing entry point function")]
     EntryPointNotFound,
