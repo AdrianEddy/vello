@@ -578,16 +578,18 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
 
         let hinted = hinting_instance.is_some();
 
-        let colr_bitmap_cache_enabled = self
-            .atlas_cacher
-            .config()
-            .is_some_and(|config| draw_props.font_size <= config.max_cached_font_size);
         // Outline and COLR atlas entries are rasterized for an upright run at its font size, and
         // their cache keys hold no transform, so only runs drawn upright at that size may use
         // them: those whose scale was absorbed into the font size, leaving an identity linear
         // part, which every glyph of the run shares.
         let [a, b, c, d, _, _] = draw_props.effective_transform.as_coeffs();
-        let colr_cache_enabled = colr_bitmap_cache_enabled && [a, b, c, d] == [1.0, 0.0, 0.0, 1.0];
+        let colr_cache_enabled = self
+            .atlas_cacher
+            .config()
+            .is_some_and(|config| draw_props.font_size <= config.max_cached_font_size)
+            && [a, b, c, d] == [1.0, 0.0, 0.0, 1.0];
+        // A bitmap entry has the size of its strike, whatever the font size.
+        let bitmap_cache_enabled = self.atlas_cacher.config().is_some();
         let outline_cache_enabled = colr_cache_enabled
             // Due to the various parameters that would need to be considered in the cache key,
             // we never cache stroked outlines for now. For COLR and bitmap, this doesn't matter
@@ -772,8 +774,9 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
 
             if let Some((bitmap_glyph, png_data)) = bitmap_glyph {
                 // Bitmaps use the strike's own ppem, not the run's, because the
-                // image was pre-rendered at that specific size.
-                let bitmap_ppem = bitmap_glyph.ppem_x;
+                // image was pre-rendered at that specific size. Strikes are selected by
+                // their vertical ppem, which may differ from the horizontal one.
+                let bitmap_ppem = bitmap_glyph.ppem_y;
                 let bitmap_transform = |height| {
                     calculate_bitmap_transform(
                         glyph,
@@ -788,7 +791,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
 
                 // Bitmaps are not hinted and have no sub-pixel offset or
                 // context color; variation coords are irrelevant for fixed strikes.
-                let cache_key = colr_bitmap_cache_enabled.then(|| GlyphCacheKey {
+                let cache_key = bitmap_cache_enabled.then(|| GlyphCacheKey {
                     font_id: font_info.id,
                     font_index: font_info.index,
                     glyph_id: glyph.id,
@@ -2723,9 +2726,11 @@ mod tests {
         coverage_transfer: CoverageTransfer,
         resources: &mut TestResources,
     ) {
-        let result = try_draw_test_glyph_with_transfer(
+        let result = try_draw_test_glyph_with(
             font,
             glyph,
+            20.0,
+            Affine::translate((0.0, 20.0)),
             atlas_cache_enabled,
             style,
             coverage_transfer,
@@ -2743,9 +2748,11 @@ mod tests {
         resources: &mut TestResources,
         bitmap_provider: Option<&dyn BitmapGlyphProvider>,
     ) -> Result<(), GlyphRenderError> {
-        try_draw_test_glyph_with_transfer(
+        try_draw_test_glyph_with(
             font,
             glyph,
+            20.0,
+            Affine::translate((0.0, 20.0)),
             atlas_cache_enabled,
             style,
             CoverageTransfer::IDENTITY,
@@ -2754,9 +2761,11 @@ mod tests {
         )
     }
 
-    fn try_draw_test_glyph_with_transfer(
+    fn try_draw_test_glyph_with(
         font: &FontData,
         glyph: Glyph,
+        font_size: f32,
+        transform: Affine,
         atlas_cache_enabled: bool,
         style: Style,
         coverage_transfer: CoverageTransfer,
@@ -2769,10 +2778,9 @@ mod tests {
             AtlasCacher::Disabled
         };
 
-        let transform = Affine::translate((0.0, 20.0));
         let mut run = GlyphRun {
             font: font.clone(),
-            font_size: 20.0,
+            font_size,
             font_embolden: FontEmbolden::default(),
             coverage_transfer,
             transform,
@@ -3001,6 +3009,157 @@ mod tests {
         assert_eq!(requests.get(), 1);
         assert_eq!(resources.glyph_atlas.cache_hits(), 1);
         assert_eq!(resources.glyph_atlas.drain_pending_uploads().count(), 1);
+    }
+
+    #[test]
+    fn bitmap_glyph_image_is_requested_once_under_any_transform_and_size() {
+        let (font, glyph) = sbix_font_and_glyph();
+        let requests = Cell::new(0);
+        let provider = |request: &BitmapGlyphRequest<'_>| {
+            requests.set(requests.get() + 1);
+            BitmapGlyphImage::Ready(blank_image_for_png(request.png_data))
+        };
+        let mut resources = TestResources::default();
+
+        // Every run selects the font's 128 px strike, so they share one atlas entry.
+        for (font_size, transform) in [
+            (100.0, Affine::rotate(0.3)),
+            (100.0, Affine::skew(-0.35, 0.0)),
+            (100.0, Affine::scale_non_uniform(-1.0, 1.0)),
+            (100.0, Affine::scale_non_uniform(1.0, -1.0)),
+            (150.0, Affine::IDENTITY),
+        ] {
+            let result = try_draw_test_glyph_with(
+                &font,
+                glyph,
+                font_size,
+                Affine::translate((0.0, 20.0)) * transform,
+                true,
+                Style::Fill,
+                CoverageTransfer::IDENTITY,
+                &mut resources,
+                Some(&provider),
+            );
+            assert_eq!(result, Ok(()));
+            assert_eq!(requests.get(), 1, "{font_size} px, {transform:?}");
+        }
+
+        assert_eq!(resources.glyph_atlas.drain_pending_uploads().count(), 1);
+        // Each run drew its glyph from the atlas.
+        assert_eq!(resources.renderer.filled_rects.len(), 5);
+        assert!(resources.renderer.painted_pixmaps.is_empty());
+    }
+
+    /// The Noto CBDT test font, with a second strike that has the first one's glyphs and
+    /// horizontal ppem, 109, but a vertical ppem of 120.
+    fn cbdt_font_with_strikes_sharing_ppem_x() -> FontData {
+        let mut font = NOTO_CBTF_FONT.to_vec();
+        let read_u32 = |data: &[u8], offset: usize| {
+            u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap())
+        };
+        let num_tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+        let record = (0..num_tables)
+            .map(|index| 12 + 16 * index)
+            .find(|&record| &font[record..record + 4] == b"CBLC")
+            .unwrap();
+        let offset = read_u32(&font, record + 8) as usize;
+        let length = read_u32(&font, record + 12) as usize;
+        let cblc = font[offset..offset + length].to_vec();
+        // An 8-byte header, ending with the number of strikes, then a 48-byte `BitmapSize` per
+        // strike, which starts with the offset of its index subtables from the start of the table
+        // and ends with `ppemX`, `ppemY`, `bitDepth` and `flags`.
+        assert_eq!(read_u32(&cblc, 4), 1);
+        let strike = &cblc[8..56];
+        assert_eq!(strike[44..46], [109, 109]);
+
+        let mut new_cblc = cblc[..4].to_vec();
+        new_cblc.extend(2_u32.to_be_bytes());
+        for ppem_y in [109, 120] {
+            let mut new_strike = strike.to_vec();
+            new_strike[..4].copy_from_slice(&(read_u32(strike, 0) + 48).to_be_bytes());
+            new_strike[45] = ppem_y;
+            new_cblc.extend(new_strike);
+        }
+        new_cblc.extend(&cblc[56..]);
+
+        // Append the new table and point the table record at it.
+        font.resize(font.len().next_multiple_of(4), 0);
+        let new_offset = u32::try_from(font.len()).unwrap();
+        let new_length = u32::try_from(new_cblc.len()).unwrap();
+        font.extend(new_cblc);
+        font[record + 8..record + 12].copy_from_slice(&new_offset.to_be_bytes());
+        font[record + 12..record + 16].copy_from_slice(&new_length.to_be_bytes());
+        FontData::new(Blob::new(Arc::new(font)), 0)
+    }
+
+    #[test]
+    fn bitmap_strikes_that_share_their_horizontal_ppem_are_cached_apart() {
+        let font = cbdt_font_with_strikes_sharing_ppem_x();
+        let glyph = Glyph {
+            id: font.as_skrifa().charmap().map('✅').unwrap().to_u32(),
+            x: 0.0,
+            y: 0.0,
+        };
+        let requested = RefCell::new(Vec::new());
+        let provider = |request: &BitmapGlyphRequest<'_>| {
+            requested.borrow_mut().push(request.key.ppem);
+            BitmapGlyphImage::Ready(blank_image_for_png(request.png_data))
+        };
+        let mut resources = TestResources::default();
+
+        // 100 px selects the strike with a vertical ppem of 109, 115 px the one with 120.
+        for font_size in [100.0, 115.0, 100.0, 115.0] {
+            let result = try_draw_test_glyph_with(
+                &font,
+                glyph,
+                font_size,
+                Affine::translate((0.0, 20.0)),
+                true,
+                Style::Fill,
+                CoverageTransfer::IDENTITY,
+                &mut resources,
+                Some(&provider),
+            );
+            assert_eq!(result, Ok(()));
+        }
+
+        assert_eq!(*requested.borrow(), [109, 120]);
+        assert_eq!(resources.glyph_atlas.len(), 2);
+    }
+
+    #[test]
+    fn bitmap_glyphs_in_skewed_and_mirrored_runs_are_cached() {
+        let (font, glyph) = sbix_font_and_glyph();
+        let provider = |request: &BitmapGlyphRequest<'_>| {
+            BitmapGlyphImage::Ready(blank_image_for_png(request.png_data))
+        };
+
+        for transform in [
+            Affine::skew(-0.35, 0.0),
+            Affine::scale_non_uniform(-1.0, 1.0),
+        ] {
+            let mut resources = TestResources::default();
+
+            let result = try_draw_test_glyph_with(
+                &font,
+                glyph,
+                100.0,
+                Affine::translate((0.0, 20.0)) * transform,
+                true,
+                Style::Fill,
+                CoverageTransfer::IDENTITY,
+                &mut resources,
+                Some(&provider),
+            );
+
+            assert_eq!(result, Ok(()));
+            assert_eq!(resources.glyph_atlas.len(), 1, "{transform:?}");
+            assert_eq!(resources.renderer.filled_rects.len(), 1, "{transform:?}");
+            assert!(
+                resources.renderer.painted_pixmaps.is_empty(),
+                "{transform:?}"
+            );
+        }
     }
 
     #[test]

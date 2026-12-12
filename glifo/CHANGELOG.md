@@ -28,6 +28,7 @@ This release has an [MSRV][] of 1.89.
 - Breaking change: `GlyphRunBuilder::new` takes the paint of the run as a `PaintRef` instead of its paint transform. `AtlasPaint` has been removed, `AtlasCommand` records the paint and transform of each command, and `AtlasCommand::PopClipPath` has been renamed to `PopClip`. ([#2121][] by [@LaurenzV][])
 - Breaking change: `AtlasCommand::FillPath` has the `CoverageTransfer` of the fill, and `GlyphCacheKey` has a `coverage_transfer` field. `AtlasCommandRecorder` records a rectangle with a transfer other than the identity as a `FillPath`. ([#2165][] by [@AdrianEddy][])
 - `GlyphAtlas::insert` and `insert_entry` assert in debug builds that the glyph isn't cached yet. ([#2156][] by [@AdrianEddy][])
+- Bitmap glyphs are cached in the glyph atlas whatever the run's transform and font size, so rotated, skewed, mirrored and large ones are no longer decoded on every draw. `GlyphCacheConfig::max_cached_font_size` no longer applies to them. ([#2159][] by [@AdrianEddy][])
 
 ### Fixed
 
@@ -35,6 +36,7 @@ This release has an [MSRV][] of 1.89.
 - Skip-ink decorations ignoring each glyph's `y` position, so they cut gaps for glyphs raised above the line and drew through glyphs lowered into it.
 - Glyphs landing a pixel apart when the scene is moved by a whole number of pixels, such as when part of a frame is redrawn into a smaller target or text is scrolled at a fractional scale. ([#1785][] by [@AdrianEddy][])
 - Rotated, skewed and stretched text drawn upright or at the wrong size, and color glyphs drawn cropped, when the glyph atlas held the same glyphs from a differently transformed run. ([#2155][] by [@AdrianEddy][])
+- Bitmap glyphs from strikes that share their horizontal ppem but not their vertical one being cached under one key, so that one strike was drawn with the other's image. ([#2159][] by [@AdrianEddy][])
 
 ## [0.6.0][] - 2026-12-07
 
@@ -153,6 +155,7 @@ Glifo moved to the Vello repo in [#1539][] and was prepared for release by [@con
 [#2155]: https://github.com/linebender/vello/pull/2155
 [#2156]: https://github.com/linebender/vello/pull/2156
 [#2157]: https://github.com/linebender/vello/pull/2157
+[#2159]: https://github.com/linebender/vello/pull/2159
 [#2165]: https://github.com/linebender/vello/pull/2165
 
 [Unreleased]: https://github.com/linebender/vello/compare/glifo-v0.6.0...HEAD
