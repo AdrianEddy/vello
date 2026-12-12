@@ -14,6 +14,7 @@ mod bindings;
 mod passes;
 #[cfg(feature = "probe")]
 mod probe;
+mod queue_staging;
 mod resources;
 #[cfg(all(test, feature = "wgpu_default"))]
 mod test_device;
@@ -230,6 +231,7 @@ impl Renderer {
         );
         let gpu_resources = GpuResources::new(
             device,
+            queue,
             &programs,
             &resources.image_cache,
             RenderSize {
@@ -287,6 +289,7 @@ impl Renderer {
         self.scene_preparer.reset_and_shrink();
         self.resources = GpuResources::new(
             &self.device,
+            &self.queue,
             &self.programs,
             &resources.image_cache,
             self.resources.render_size,
@@ -345,6 +348,10 @@ impl Renderer {
         texture_bindings: &TextureBindings,
         options: RenderOptions<'_>,
     ) -> Result<(), RenderError> {
+        // First, before anything that can fail, so that a failed render still takes back the
+        // staging of renders that are done: uploading the scene's pixmaps can fail before the
+        // scene is rendered. The glyph atlas renders below are part of this render.
+        self.resources.staging_belt.begin_render();
         // Before anything that can fail, so that a failed render still lets go of the textures of
         // bindings that were replaced or removed.
         self.resources
@@ -564,6 +571,7 @@ impl Renderer {
             scene_offset,
             &self.scene_preparer.paint_idxs,
             &self.scene_preparer.schedule_storage.filter_context,
+            strip_bytes,
         )?;
 
         self.resources
@@ -598,7 +606,6 @@ impl Renderer {
 
         self.resources
             .staging_belt
-            .belt
             .finish_and_recall_on_submit(encoder);
 
         Ok(())
