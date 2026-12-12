@@ -15,6 +15,8 @@ mod passes;
 #[cfg(feature = "probe")]
 mod probe;
 mod resources;
+#[cfg(all(test, feature = "wgpu_default"))]
+mod test_device;
 
 pub use bindings::{TextureBinding, TextureBindings};
 #[cfg(feature = "probe")]
@@ -30,7 +32,6 @@ use crate::{
 use alloc::vec::Vec;
 use atlas::write_pixmap_to_atlas;
 use core::fmt::Debug;
-use hashbrown::HashMap;
 #[cfg(feature = "text")]
 use passes::clear::clear_rects;
 use passes::{Programs, RendererContext};
@@ -304,6 +305,11 @@ impl Renderer {
     ///
     /// To render without any texture bindings, you can pass an empty [`TextureBindings`].
     ///
+    /// The renderer keeps the bind groups of the textures that `texture_bindings` binds for later
+    /// renders, and lets go of those of the textures it does not bind; see [`TextureBindings`]. Every
+    /// binding must belong to the renderer's device, which telling kept textures from newly bound
+    /// ones relies on.
+    ///
     /// Pixmap images drawn by the scene are uploaded into the renderer's image atlas, and stay
     /// there until they haven't been drawn for a number of renders, or the atlas is full and the
     /// scene doesn't draw them. If that doesn't make enough room, cached glyphs that no scene has
@@ -339,6 +345,10 @@ impl Renderer {
         texture_bindings: &TextureBindings,
         options: RenderOptions<'_>,
     ) -> Result<(), RenderError> {
+        // Before anything that can fail, so that a failed render still lets go of the textures of
+        // bindings that were replaced or removed.
+        self.resources
+            .retain_external_texture_bind_groups(texture_bindings);
         #[cfg(feature = "text")]
         {
             self.clear_evicted_glyphs(resources);
@@ -435,6 +445,8 @@ impl Renderer {
         atlas_id: AtlasId,
         texture_bindings: &TextureBindings,
     ) -> Result<(), RenderError> {
+        self.resources
+            .retain_external_texture_bind_groups(texture_bindings);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -566,7 +578,6 @@ impl Renderer {
             view,
             depth_view,
             texture_bindings,
-            external_texture_bind_groups: HashMap::new(),
             scratch_buffers: &mut self.scene_preparer.scratch_buffers,
             root_load_op: wgpu::LoadOp::Load,
             scene_scissor: visible_scene.map_or(RectU16::ZERO, |rect| rect.shift(scene_offset)),

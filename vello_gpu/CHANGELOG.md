@@ -32,6 +32,7 @@ This release has an [MSRV][] of 1.89.
 - Breaking change: The stroke is passed in a `StrokeDraw` instead of being set with `set_stroke`. `Stroke::default()` uses round joins and caps, while the previous default stroke used bevel joins and butt caps. ([#2121][] by [@LaurenzV][])
 - Glyphs evicted from the atlas by age are cleared at the start of the next render, in one pass per atlas page. On wgpu this makes large evictions much faster. ([#2158][] by [@AdrianEddy][])
 - Drawing pixel-aligned rectangles is cheaper. ([#1784][] by [@AdrianEddy][])
+- The wgpu renderer keeps the bind group of each bound external texture across renders, as long as the `TextureBindings` passed to each render bind that texture under the same `TextureId`, instead of creating it for every render. A bind group holds on to its texture, so the texture of a binding that is replaced or removed now stays alive until the renderer's next render or `reset_and_shrink`. ([#2163][] by [@AdrianEddy][])
 
 ### Fixed
 
@@ -552,6 +553,7 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#2156]: https://github.com/linebender/vello/pull/2156
 [#2158]: https://github.com/linebender/vello/pull/2158
 [#2162]: https://github.com/linebender/vello/pull/2162
+[#2163]: https://github.com/linebender/vello/pull/2163
 [#2165]: https://github.com/linebender/vello/pull/2165
 
 [Unreleased]: https://github.com/linebender/vello/compare/sparse-strips-v0.5.0...HEAD
