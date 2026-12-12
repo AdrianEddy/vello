@@ -19,6 +19,7 @@ This release has an [MSRV][] of 1.89.
 - Support for `FilterPrimitive::ColorMatrix`, behind the `filter_color_matrix` feature (enabled by default through `all_shader_features`). ([#1765][] by [@AdrianEddy][], [@waywardmonkeys][])
 - Support for coverage transfers, set on a fill with `FillDraw::with_coverage_transfer` and on filled outline glyphs with `GlyphRunBuilder::coverage_transfer`. A rectangle with a transfer other than the identity is filled as a path. `CoverageTransfer` is re-exported. ([#2165][] by [@AdrianEddy][])
 - `RenderSettings::with_glyph_maintenance` and `Resources::maintain_glyphs`, to age the glyph caches once per frame instead of after every render, and a re-export of `GlyphMaintenance`. The setting is kept across `reset_and_shrink`. ([#1788][] by [@AdrianEddy][])
+- `RenderOptions::region`, which confines a render to rectangles of the target and leaves its other pixels untouched. ([#2162][] by [@AdrianEddy][])
 
 ### Changed
 
@@ -545,6 +546,7 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#2154]: https://github.com/linebender/vello/pull/2154
 [#2156]: https://github.com/linebender/vello/pull/2156
 [#2158]: https://github.com/linebender/vello/pull/2158
+[#2162]: https://github.com/linebender/vello/pull/2162
 [#2165]: https://github.com/linebender/vello/pull/2165
 
 [Unreleased]: https://github.com/linebender/vello/compare/sparse-strips-v0.5.0...HEAD
