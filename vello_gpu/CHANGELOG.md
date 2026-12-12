@@ -31,6 +31,7 @@ This release has an [MSRV][] of 1.89.
 - Breaking change: `Scene::fill_blurred_rounded_rect` takes a `BlurredRoundedRectDraw`, which holds the `BlurredRoundedRect` with its color, and replaces `Scene::fill_blurred_rounded_rect_in`. Set its path to fill a path with the blurred rounded rectangle. No paint transform is applied to it. ([#2121][] by [@LaurenzV][])
 - Breaking change: The stroke is passed in a `StrokeDraw` instead of being set with `set_stroke`. `Stroke::default()` uses round joins and caps, while the previous default stroke used bevel joins and butt caps. ([#2121][] by [@LaurenzV][])
 - Glyphs evicted from the atlas by age are cleared at the start of the next render, in one pass per atlas page. On wgpu this makes large evictions much faster. ([#2158][] by [@AdrianEddy][])
+- Drawing pixel-aligned rectangles is cheaper. ([#1784][] by [@AdrianEddy][])
 
 ### Fixed
 
@@ -41,6 +42,7 @@ This release has an [MSRV][] of 1.89.
 - `ClearSettings::Rects` uses the unquantized premultiplied color, as `ClearSettings::Viewport` does, instead of an 8-bit approximation. ([#2154][] by [@AdrianEddy][])
 - Content past the right or bottom edge of a scene is no longer drawn up to the next tile boundary when that edge lies inside the target. ([#2153][] by [@AdrianEddy][])
 - Draws after the first 2^24 - 1 opaque draws of a render being drawn out of order or not at all. ([#2152][] by [@AdrianEddy][])
+- Edge pixels of anti-aliased rectangles differing from `vello_cpu`, and from the same rectangles under a clip path, by up to two levels. Corner pixels can still differ by one level. ([#1784][] by [@AdrianEddy][])
 
 ## [0.5.0][] - 2026-12-07
 
@@ -452,6 +454,7 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#1778]: https://github.com/linebender/vello/pull/1778
 [#1779]: https://github.com/linebender/vello/pull/1779
 [#1781]: https://github.com/linebender/vello/pull/1781
+[#1784]: https://github.com/linebender/vello/pull/1784
 [#1788]: https://github.com/linebender/vello/pull/1788
 [#1791]: https://github.com/linebender/vello/pull/1791
 [#1792]: https://github.com/linebender/vello/pull/1792
