@@ -170,6 +170,7 @@ impl Fixture {
             format: FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let (renderer, resources) = vello_gpu::Renderer::new(
@@ -258,6 +259,7 @@ impl Fixture {
             format: FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.ctx.queue().write_texture(
             texture.as_image_copy(),
