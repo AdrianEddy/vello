@@ -13,9 +13,7 @@ use crate::util::{
 };
 use glifo::{
     BitmapGlyphImage, BitmapGlyphProvider, BitmapGlyphRequest, CoverageTransfer, FontEmbolden,
-    Glyph,
-    BitmapGlyphImage, BitmapGlyphProvider, BitmapGlyphRequest, FontEmbolden, Glyph,
-    GlyphMaintenance,
+    Glyph, GlyphMaintenance,
 };
 use std::f64::consts::FRAC_PI_4;
 use std::io::Cursor;

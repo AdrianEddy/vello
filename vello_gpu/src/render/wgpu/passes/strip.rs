@@ -7,8 +7,6 @@ use crate::draw::{EXTERNAL_TEXTURE_SLOT_COUNT, ExternalTextureBindings, External
 use crate::render::wgpu::RenderTargetConfig;
 use crate::render::wgpu::bindings::TextureBinding;
 use crate::render::wgpu::passes::{Programs, RendererContext, draw_quads};
-use crate::render::wgpu::resources::GpuResources;
-use crate::render::wgpu::passes::{Programs, RendererContext};
 use crate::render::wgpu::resources::{ExternalTextureBindGroup, GpuResources};
 use crate::util::RangedSlice;
 use crate::{
@@ -587,6 +585,7 @@ impl RendererContext<'_> {
                     render_pass,
                     first_instance..first_instance + count,
                     scissors,
+                    self.scene_scissor,
                 );
 
                 return;
@@ -610,6 +609,7 @@ impl RendererContext<'_> {
                     render_pass,
                     first_instance + start..first_instance + end,
                     scissors,
+                    self.scene_scissor,
                 );
             }
         };

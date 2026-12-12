@@ -145,6 +145,9 @@ impl Resources {
     /// A pass without a render since the previous pass does nothing. With
     /// [`GlyphMaintenance::PerRender`], every render runs its own pass, so calling this is not
     /// needed. The atlas regions of evicted glyphs are cleared by the next render.
+    ///
+    /// Call it between frames, not between encoding a scene and rendering it: when a pixmap
+    /// doesn't fit, a render may evict the glyphs that no scene has used since the last pass.
     pub fn maintain_glyphs(&mut self) {
         // A render that reaches the end has written every pending atlas write, and one that fails
         // before that doesn't count, so a pass never evicts a glyph whose writes are still pending

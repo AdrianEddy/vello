@@ -14,7 +14,7 @@ This release has an [MSRV][] of 1.89.
 
 ### Added
 
-- Support for pixmap images (`ImageSource::Pixmap`), which are uploaded into the renderer's image atlas when a scene draws them. When a pixmap doesn't fit into the atlas, the pixmaps and then the cached glyphs that the scene doesn't draw are evicted to make room, and rendering fails with `RenderError::PixmapAtlasAllocation` if it doesn't fit even then. This also lets bitmap glyphs be drawn without glyph atlas caching, or when they don't fit into the glyph atlas. External textures remain the faster choice for other images.
+- Support for pixmap images (`ImageSource::Pixmap`), which are uploaded into the renderer's image atlas when a scene draws them. When a pixmap doesn't fit into the atlas, the pixmaps that the scene doesn't draw and then the cached glyphs that no scene has used since the last glyph cache maintenance pass (by default, the previous render) are evicted to make room, and rendering fails with `RenderError::PixmapAtlasAllocation` if it doesn't fit even then. This also lets bitmap glyphs be drawn without glyph atlas caching, or when they don't fit into the glyph atlas. External textures remain the faster choice for other images.
 - Pixmap images that use pad extend, nearest or bilinear sampling, and no tint other than opacity are sampled with the GPU's texture sampler, and no longer require the `full_image_support` feature. This includes bitmap glyphs drawn without glyph atlas caching.
 - Support for `FilterPrimitive::ColorMatrix`, behind the `filter_color_matrix` feature (enabled by default through `all_shader_features`). ([#1765][] by [@AdrianEddy][], [@waywardmonkeys][])
 - Support for coverage transfers, set on a fill with `FillDraw::with_coverage_transfer` and on filled outline glyphs with `GlyphRunBuilder::coverage_transfer`. A rectangle with a transfer other than the identity is filled as a path. `CoverageTransfer` is re-exported. ([#2165][] by [@AdrianEddy][])
@@ -456,8 +456,8 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#1778]: https://github.com/linebender/vello/pull/1778
 [#1779]: https://github.com/linebender/vello/pull/1779
 [#1781]: https://github.com/linebender/vello/pull/1781
-[#1788]: https://github.com/linebender/vello/pull/1788
 [#1784]: https://github.com/linebender/vello/pull/1784
+[#1788]: https://github.com/linebender/vello/pull/1788
 [#1791]: https://github.com/linebender/vello/pull/1791
 [#1792]: https://github.com/linebender/vello/pull/1792
 [#1794]: https://github.com/linebender/vello/pull/1794
@@ -548,15 +548,15 @@ See also the [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) and [
 [#2113]: https://github.com/linebender/vello/pull/2113
 [#2121]: https://github.com/linebender/vello/pull/2121
 [#2150]: https://github.com/linebender/vello/pull/2150
-[#2165]: https://github.com/linebender/vello/pull/2165
+[#2152]: https://github.com/linebender/vello/pull/2152
+[#2153]: https://github.com/linebender/vello/pull/2153
+[#2154]: https://github.com/linebender/vello/pull/2154
 [#2156]: https://github.com/linebender/vello/pull/2156
 [#2158]: https://github.com/linebender/vello/pull/2158
-[#2154]: https://github.com/linebender/vello/pull/2154
-[#2153]: https://github.com/linebender/vello/pull/2153
 [#2162]: https://github.com/linebender/vello/pull/2162
-[#2152]: https://github.com/linebender/vello/pull/2152
 [#2163]: https://github.com/linebender/vello/pull/2163
 [#2164]: https://github.com/linebender/vello/pull/2164
+[#2165]: https://github.com/linebender/vello/pull/2165
 
 [Unreleased]: https://github.com/linebender/vello/compare/sparse-strips-v0.5.0...HEAD
 [0.5.0]: https://github.com/linebender/vello/compare/sparse-strips-v0.4.0...sparse-strips-v0.5.0

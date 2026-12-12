@@ -33,11 +33,8 @@ use crate::{
 use alloc::vec::Vec;
 use atlas::write_pixmap_to_atlas;
 use core::fmt::Debug;
-use hashbrown::HashMap;
 #[cfg(feature = "text")]
 use passes::clear::clear_rects;
-#[cfg(feature = "text")]
-use glifo::PendingClearRect;
 use passes::{Programs, RendererContext};
 use resources::GpuResources;
 #[cfg(feature = "text")]
@@ -318,10 +315,12 @@ impl Renderer {
     ///
     /// Pixmap images drawn by the scene are uploaded into the renderer's image atlas, and stay
     /// there until they haven't been drawn for a number of renders, or the atlas is full and the
-    /// scene doesn't draw them. If that doesn't make enough room, cached glyphs that the scene
-    /// doesn't draw are evicted too, the least recently used first; scenes that draw them must be
-    /// encoded again. This returns [`RenderError::PixmapAtlasAllocation`] if a pixmap doesn't fit
-    /// even then, and retrying the same scene evicts the glyphs of other scenes again each time.
+    /// scene doesn't draw them. If that doesn't make enough room, cached glyphs that no scene has
+    /// used since the last glyph cache maintenance pass (by default, the previous render) are
+    /// evicted too, the least recently used first; scenes that draw them must be encoded again.
+    /// This returns [`RenderError::PixmapAtlasAllocation`] if a pixmap doesn't fit even then. With
+    /// the default maintenance, a pass after every render, retrying the same scene evicts the
+    /// glyphs of other scenes again each time.
     /// Prefer external textures where possible: pixmaps are uploaded again for every new
     /// `Arc<Pixmap>`, must each fit into a single atlas page, and are only sampled by the texture
     /// hardware when they use pad extend. With other extend modes, they are sampled in the shader
@@ -349,14 +348,14 @@ impl Renderer {
         texture_bindings: &TextureBindings,
         options: RenderOptions<'_>,
     ) -> Result<(), RenderError> {
-        // Before anything that can fail, so that a failed render still lets go of the textures of
-        // bindings that were replaced or removed.
-        self.resources
-            .retain_external_texture_bind_groups(texture_bindings);
         // First, before anything that can fail, so that a failed render still takes back the
         // staging of renders that are done: uploading the scene's pixmaps can fail before the
         // scene is rendered. The glyph atlas renders below are part of this render.
         self.resources.staging_belt.begin_render();
+        // Before anything that can fail, so that a failed render still lets go of the textures of
+        // bindings that were replaced or removed.
+        self.resources
+            .retain_external_texture_bind_groups(texture_bindings);
         #[cfg(feature = "text")]
         {
             self.clear_evicted_glyphs(resources);
@@ -398,21 +397,6 @@ impl Renderer {
 
                 Ok(())
             },
-        )?;
-
-        let result = self.render_scene(
-            scene,
-            encoder,
-            &target.size(),
-            target.view,
-            target.depth_view,
-            &resources.image_cache,
-            Some(&resources.pixmap_images),
-            options.target_init,
-            RootTarget::UserSurface,
-            texture_bindings,
-            options.offset,
-            options.region,
         );
 
         if result.is_ok() {
@@ -428,6 +412,7 @@ impl Renderer {
                 RootTarget::UserSurface,
                 texture_bindings,
                 options.offset,
+                options.region,
             );
         }
 
@@ -540,11 +525,6 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         self.resources.depth_cleared_this_frame = false;
         self.scene_preparer.gradient_cache.maintain();
-        let visible_scene = RectU16::visible_scene_bounds(
-            SizeU16::from_wh(scene.width(), scene.height()),
-            SizeU16::from_wh(render_size.width, render_size.height),
-            scene_offset,
-        );
         let current_allocations = self.current_allocations();
         let root_scissors = region.map(|rects| {
             let bounds = RectU16::new(0, 0, render_size.width, render_size.height);
@@ -556,7 +536,7 @@ impl Renderer {
             None
         } else {
             RectU16::visible_scene_bounds(
-                scene.recorder.scene_size,
+                SizeU16::from_wh(scene.width(), scene.height()),
                 SizeU16::from_wh(render_size.width, render_size.height),
                 scene_offset,
             )
@@ -675,6 +655,7 @@ impl Renderer {
                         region.y + region.height,
                     )
                 }),
+                None,
                 &mut scratch_buffers.clear_instances,
             );
         }
@@ -741,16 +722,6 @@ impl Renderer {
             },
         );
     }
-}
-
-#[cfg(feature = "text")]
-fn clear_atlas_region(renderer: &mut Renderer, rect: &PendingClearRect) {
-    renderer.clear_atlas_region(
-        AtlasId::new(rect.page_index),
-        [rect.x, rect.y],
-        rect.width,
-        rect.height,
-    );
 }
 
 #[cfg(test)]

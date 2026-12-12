@@ -578,16 +578,16 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
 
         let hinted = hinting_instance.is_some();
 
-        let colr_cache_enabled = self
-            .atlas_cacher
-            .config()
-            .is_some_and(|config| draw_props.font_size <= config.max_cached_font_size);
         // Outline and COLR atlas entries are rasterized for an upright run at its font size, and
         // their cache keys hold no transform, so only runs drawn upright at that size may use
         // them: those whose scale was absorbed into the font size, leaving an identity linear
         // part, which every glyph of the run shares.
         let [a, b, c, d, _, _] = draw_props.effective_transform.as_coeffs();
-        let colr_cache_enabled = colr_bitmap_cache_enabled && [a, b, c, d] == [1.0, 0.0, 0.0, 1.0];
+        let colr_cache_enabled = self
+            .atlas_cacher
+            .config()
+            .is_some_and(|config| draw_props.font_size <= config.max_cached_font_size)
+            && [a, b, c, d] == [1.0, 0.0, 0.0, 1.0];
         // A bitmap entry has the size of its strike, whatever the font size.
         let bitmap_cache_enabled = self.atlas_cacher.config().is_some();
         let outline_cache_enabled = colr_cache_enabled
@@ -638,19 +638,6 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
             let outline_cache_key = outline_cache_enabled.then(|| {
                 // Must split `x` the same way `render_outline_glyph_from_atlas` places the quad.
                 let fractional_x = biased_fract(outline_transform.translation().x) as f32;
-                GlyphCacheKey::new(
-                    font_info.id,
-                    font_info.index,
-                    glyph.id,
-                    draw_props.font_size,
-                    hinted,
-                    fractional_x,
-                    BLACK,
-                    BLACK_PACKED,
-                    font_embolden,
-                    normalized_coords,
-                )
-                let fractional_x = outline_transform.translation().x.fract() as f32;
                 GlyphCacheKey {
                     coverage_transfer,
                     ..GlyphCacheKey::new(
@@ -2739,9 +2726,11 @@ mod tests {
         coverage_transfer: CoverageTransfer,
         resources: &mut TestResources,
     ) {
-        let result = try_draw_test_glyph_with_transfer(
+        let result = try_draw_test_glyph_with(
             font,
             glyph,
+            20.0,
+            Affine::translate((0.0, 20.0)),
             atlas_cache_enabled,
             style,
             coverage_transfer,
@@ -2759,23 +2748,6 @@ mod tests {
         resources: &mut TestResources,
         bitmap_provider: Option<&dyn BitmapGlyphProvider>,
     ) -> Result<(), GlyphRenderError> {
-        try_draw_test_glyph_with_transfer(
-            font,
-            glyph,
-            atlas_cache_enabled,
-            style,
-            CoverageTransfer::IDENTITY,
-            resources,
-            bitmap_provider,
-        )
-    }
-
-    fn try_draw_test_glyph_with_transfer(
-        font: &FontData,
-        glyph: Glyph,
-        atlas_cache_enabled: bool,
-        style: Style,
-        coverage_transfer: CoverageTransfer,
         try_draw_test_glyph_with(
             font,
             glyph,
@@ -2783,6 +2755,7 @@ mod tests {
             Affine::translate((0.0, 20.0)),
             atlas_cache_enabled,
             style,
+            CoverageTransfer::IDENTITY,
             resources,
             bitmap_provider,
         )
@@ -2795,6 +2768,7 @@ mod tests {
         transform: Affine,
         atlas_cache_enabled: bool,
         style: Style,
+        coverage_transfer: CoverageTransfer,
         resources: &mut TestResources,
         bitmap_provider: Option<&dyn BitmapGlyphProvider>,
     ) -> Result<(), GlyphRenderError> {
@@ -3062,6 +3036,7 @@ mod tests {
                 Affine::translate((0.0, 20.0)) * transform,
                 true,
                 Style::Fill,
+                CoverageTransfer::IDENTITY,
                 &mut resources,
                 Some(&provider),
             );
@@ -3141,6 +3116,7 @@ mod tests {
                 Affine::translate((0.0, 20.0)),
                 true,
                 Style::Fill,
+                CoverageTransfer::IDENTITY,
                 &mut resources,
                 Some(&provider),
             );
@@ -3171,6 +3147,7 @@ mod tests {
                 Affine::translate((0.0, 20.0)) * transform,
                 true,
                 Style::Fill,
+                CoverageTransfer::IDENTITY,
                 &mut resources,
                 Some(&provider),
             );

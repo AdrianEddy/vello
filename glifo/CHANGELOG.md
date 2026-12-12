@@ -153,10 +153,10 @@ Glifo moved to the Vello repo in [#1539][] and was prepared for release by [@con
 [#2121]: https://github.com/linebender/vello/pull/2121
 [#2127]: https://github.com/linebender/vello/pull/2127
 [#2155]: https://github.com/linebender/vello/pull/2155
-[#2165]: https://github.com/linebender/vello/pull/2165
 [#2156]: https://github.com/linebender/vello/pull/2156
 [#2157]: https://github.com/linebender/vello/pull/2157
 [#2159]: https://github.com/linebender/vello/pull/2159
+[#2165]: https://github.com/linebender/vello/pull/2165
 
 [Unreleased]: https://github.com/linebender/vello/compare/glifo-v0.6.0...HEAD
 [0.6.0]: https://github.com/linebender/vello/compare/glifo-v0.5.0...glifo-v0.6.0

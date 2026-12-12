@@ -9,8 +9,8 @@ use crate::render::wgpu::passes::filter::{
     FilterPairBindGroups, create_filter_original_texture_bind_group,
 };
 use crate::render::wgpu::passes::strip::StripTargetKind;
-use crate::render::wgpu::{TextureBinding, TextureBindings};
 use crate::render::wgpu::queue_staging::QueueStaging;
+use crate::render::wgpu::{TextureBinding, TextureBindings};
 use crate::{
     LayersConfig, RenderSize,
     filter::FilterContext,

@@ -159,6 +159,8 @@ fn render_that_failed_does_not_keep_its_glyphs_cached(mut ctx: impl AtlasRendere
     let mut pixmap_only = Scene::new(SIZE, SIZE);
     draw_pixmap(&mut pixmap_only, &pixmap);
     ctx.render(&pixmap_only).unwrap();
+}
+
 fn explicit_maintenance() -> RenderSettings {
     settings().with_glyph_maintenance(GlyphMaintenance::Explicit)
 }
@@ -332,6 +334,9 @@ mod wgpu_renderer {
     fn glyph_atlas_render_that_failed_does_not_keep_its_glyphs_cached() {
         let _gpu_guard = lock_wgpu_tests();
         super::render_that_failed_does_not_keep_its_glyphs_cached(WgpuAtlasRenderer::new());
+    }
+
+    #[test]
     fn glyph_atlas_explicit_maintenance_counts_renders_that_fail_on_a_pixmap() {
         let _gpu_guard = lock_wgpu_tests();
         super::renders_that_fail_count_for_explicit_maintenance(
@@ -444,6 +449,9 @@ mod webgl_renderer {
     #[wasm_bindgen_test]
     fn glyph_atlas_render_that_failed_does_not_keep_its_glyphs_cached() {
         super::render_that_failed_does_not_keep_its_glyphs_cached(WebGlAtlasRenderer::new());
+    }
+
+    #[wasm_bindgen_test]
     fn glyph_atlas_explicit_maintenance_counts_renders_that_fail_on_a_pixmap() {
         super::renders_that_fail_count_for_explicit_maintenance(
             WebGlAtlasRenderer::with_settings(explicit_maintenance()),
