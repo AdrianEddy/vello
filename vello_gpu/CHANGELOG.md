@@ -20,6 +20,7 @@ This release has an [MSRV][] of 1.89.
 - Support for coverage transfers, set on a fill with `FillDraw::with_coverage_transfer` and on filled outline glyphs with `GlyphRunBuilder::coverage_transfer`. A rectangle with a transfer other than the identity is filled as a path. `CoverageTransfer` is re-exported. ([#2165][] by [@AdrianEddy][])
 - `RenderSettings::with_glyph_maintenance` and `Resources::maintain_glyphs`, to age the glyph caches once per frame instead of after every render, and a re-export of `GlyphMaintenance`. The setting is kept across `reset_and_shrink`. ([#1788][] by [@AdrianEddy][])
 - `RenderOptions::region`, which confines a render to rectangles of the target and leaves its other pixels untouched. ([#2162][] by [@AdrianEddy][])
+- `RenderPipelines`, `Renderer::new_with_pipelines` and `Renderer::pipelines`, so that renderers for targets of the same format on one device share their shader modules and render pipelines instead of each making its own.
 
 ### Changed
 

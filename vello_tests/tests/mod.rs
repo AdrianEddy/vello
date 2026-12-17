@@ -70,6 +70,8 @@ mod wgpu_probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod wgpu_resource_texture;
 #[cfg(not(target_arch = "wasm32"))]
+mod wgpu_shared_pipelines;
+#[cfg(not(target_arch = "wasm32"))]
 mod wgpu_texture_bindings;
 #[cfg(not(target_arch = "wasm32"))]
 mod wgpu_texture_target;

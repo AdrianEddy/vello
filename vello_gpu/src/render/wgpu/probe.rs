@@ -91,7 +91,7 @@ impl Renderer {
         if elements.is_empty() {
             return Err(WgpuProbeError::NoElements);
         }
-        let format = self.target_format;
+        let format = self.pipelines.format;
         if !matches!(
             format,
             TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm

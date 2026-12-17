@@ -4,7 +4,6 @@
 //! The strip pass.
 
 use crate::draw::{EXTERNAL_TEXTURE_SLOT_COUNT, ExternalTextureBindings, ExternalTextureRun};
-use crate::render::wgpu::RenderTargetConfig;
 use crate::render::wgpu::bindings::TextureBinding;
 use crate::render::wgpu::passes::{Programs, RendererContext, draw_quads};
 use crate::render::wgpu::resources::{ExternalTextureBindGroup, GpuResources};
@@ -45,7 +44,7 @@ pub(crate) struct StripPipelines {
 impl StripPipelines {
     pub(crate) fn new(
         device: &Device,
-        render_target_config: &RenderTargetConfig,
+        format: wgpu::TextureFormat,
         encoded_paints_bind_group_layout: &BindGroupLayout,
         gradient_bind_group_layout: &BindGroupLayout,
         pipeline_cache: Option<&wgpu::PipelineCache>,
@@ -207,21 +206,21 @@ impl StripPipelines {
 
         let alpha_strip_pipeline = create_strip_pipeline(
             "Strip Alpha Pipeline",
-            render_target_config.format,
+            format,
             Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             None,
         );
 
         let depth_alpha_strip_pipeline = create_strip_pipeline(
             "Strip Depth Alpha Pipeline",
-            render_target_config.format,
+            format,
             Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             Some(depth_stencil(false)),
         );
 
         let opaque_strip_pipeline = create_strip_pipeline(
             "Strip Opaque Pipeline",
-            render_target_config.format,
+            format,
             None,
             Some(depth_stencil(true)),
         );

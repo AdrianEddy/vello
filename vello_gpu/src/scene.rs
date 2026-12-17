@@ -169,7 +169,8 @@ impl RenderSettings {
     ///
     /// A cache can substantially reduce startup times, especially on low-tier devices.
     /// Requires [`wgpu::Features::PIPELINE_CACHE`] on the device.
-    /// By default, no cache is used.
+    /// By default, no cache is used. A renderer made with existing pipelines
+    /// (`Renderer::new_with_pipelines`) creates none, so it does not use the cache.
     #[cfg(feature = "wgpu")]
     #[must_use]
     pub fn with_pipeline_cache(mut self, pipeline_cache: wgpu::PipelineCache) -> Self {

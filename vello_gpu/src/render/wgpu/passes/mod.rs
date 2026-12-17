@@ -10,7 +10,6 @@ pub(crate) mod filter;
 pub(crate) mod strip;
 
 use crate::draw::ExternalTextureRun;
-use crate::render::wgpu::RenderTargetConfig;
 use crate::render::wgpu::bindings::TextureBindings;
 use crate::render::wgpu::passes::blend::BlendPipeline;
 use crate::render::wgpu::passes::clear::{ClearPipelines, clear_color};
@@ -61,7 +60,7 @@ pub(crate) struct Programs {
 impl Programs {
     pub(crate) fn new(
         device: &Device,
-        render_target_config: &RenderTargetConfig,
+        format: wgpu::TextureFormat,
         pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let encoded_paints_bind_group_layout =
@@ -69,7 +68,7 @@ impl Programs {
         let gradient_bind_group_layout = Self::create_gradient_bind_group_layout(device);
         let strip = StripPipelines::new(
             device,
-            render_target_config,
+            format,
             &encoded_paints_bind_group_layout,
             &gradient_bind_group_layout,
             pipeline_cache,
@@ -77,7 +76,7 @@ impl Programs {
 
         Self {
             strip,
-            clear: ClearPipelines::new(device, render_target_config, pipeline_cache),
+            clear: ClearPipelines::new(device, format, pipeline_cache),
             filter: FilterPipeline::new(device, pipeline_cache),
             blend: BlendPipeline::new(device, pipeline_cache),
             copy: CopyPipeline::new(device, pipeline_cache),

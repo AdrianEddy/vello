@@ -3,7 +3,6 @@
 
 //! The clear pass.
 
-use crate::render::wgpu::RenderTargetConfig;
 use crate::render::wgpu::passes::{RendererContext, draw_quads};
 use crate::{ClearSettings, render::common::GpuClearInstance, target::DrawPassTarget};
 use alloc::vec::Vec;
@@ -26,7 +25,7 @@ pub(crate) struct ClearPipelines {
 impl ClearPipelines {
     pub(crate) fn new(
         device: &Device,
-        render_target_config: &RenderTargetConfig,
+        format: wgpu::TextureFormat,
         pipeline_cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let clear_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -83,8 +82,7 @@ impl ClearPipelines {
         };
         let clear_pipeline =
             create_clear_pipeline("Clear Pipeline", wgpu::TextureFormat::Rgba8Unorm);
-        let root_clear_pipeline =
-            create_clear_pipeline("Root Clear Pipeline", render_target_config.format);
+        let root_clear_pipeline = create_clear_pipeline("Root Clear Pipeline", format);
 
         Self {
             layer: clear_pipeline,

@@ -30,6 +30,7 @@ use crate::{
     render::common::DeviceLimits, scene::Scene, schedule::IntermediateTextureAllocations,
     target::RootTarget,
 };
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use atlas::write_pixmap_to_atlas;
 use core::fmt::Debug;
@@ -167,6 +168,51 @@ fn push_difference(rect: RectU16, cover: RectU16, out: &mut Vec<RectU16>) {
     }
 }
 
+/// The shader modules, bind group layouts and render pipelines that a [`Renderer`] renders with,
+/// made for one device and one render target format.
+///
+/// Making them is most of the work of [`Renderer::new`]. Renderers that render to targets of the
+/// same format on the same device can share one set: make it with [`RenderPipelines::new`], or take
+/// it from an existing renderer with [`Renderer::pipelines`], and pass it to
+/// [`Renderer::new_with_pipelines`]. Each renderer keeps its own GPU resources (textures, buffers
+/// and bind groups) and its own [`Resources`]. Cloning is cheap: clones share the pipelines.
+#[derive(Clone, Debug)]
+pub struct RenderPipelines {
+    programs: Arc<Programs>,
+    /// The device the pipelines were made on.
+    device: Device,
+    /// The render target format the pipelines were made for.
+    format: wgpu::TextureFormat,
+}
+
+impl RenderPipelines {
+    /// Makes the pipelines for render targets of `format` on `device`.
+    ///
+    /// `pipeline_cache`, if given, is used when creating the pipelines; it requires
+    /// [`wgpu::Features::PIPELINE_CACHE`] on the device.
+    pub fn new(
+        device: &Device,
+        format: wgpu::TextureFormat,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
+        Self {
+            programs: Arc::new(Programs::new(device, format, pipeline_cache)),
+            device: device.clone(),
+            format,
+        }
+    }
+
+    /// The render target format the pipelines were made for.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    /// Whether `self` and `other` are the same set, one of them a clone of the other.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.programs, &other.programs)
+    }
+}
+
 /// Vello GPU's renderer.
 #[derive(Debug)]
 pub struct Renderer {
@@ -174,18 +220,12 @@ pub struct Renderer {
     device: Device,
     /// The queue of `device`.
     queue: Queue,
-    /// Pipelines and bind group layouts of the render passes.
-    programs: Programs,
+    /// Pipelines and bind group layouts of the render passes, possibly shared with other renderers.
+    pipelines: RenderPipelines,
     /// GPU resources for rendering.
     resources: GpuResources,
     /// Encodes scenes and schedules their rendering.
     scene_preparer: ScenePreparer,
-    /// Format of the render target that the pipelines are created for.
-    #[cfg_attr(
-        not(feature = "probe"),
-        expect(dead_code, reason = "only read when probing")
-    )]
-    target_format: wgpu::TextureFormat,
     /// The disjoint rectangles of the current render's region.
     region_rects: Vec<RectU16>,
     atlas_clear_scratch: Vec<u8>,
@@ -213,6 +253,38 @@ impl Renderer {
         render_target_config: &RenderTargetConfig,
         settings: RenderSettings,
     ) -> (Self, Resources) {
+        let pipelines = RenderPipelines::new(
+            device,
+            render_target_config.format,
+            settings.pipeline_cache.as_ref(),
+        );
+        Self::new_with_pipelines(device, queue, render_target_config, settings, pipelines)
+    }
+
+    /// Creates a new renderer and its persistent resources with specific settings, rendering with
+    /// `pipelines` instead of making its own.
+    ///
+    /// The pipeline cache of `settings` is not used: the pipelines already exist.
+    ///
+    /// # Panics
+    ///
+    /// If `pipelines` were made on another device than `device`, or for another format than the
+    /// format of `render_target_config`.
+    pub fn new_with_pipelines(
+        device: &Device,
+        queue: &Queue,
+        render_target_config: &RenderTargetConfig,
+        settings: RenderSettings,
+        pipelines: RenderPipelines,
+    ) -> (Self, Resources) {
+        assert!(
+            pipelines.device == *device,
+            "the render pipelines were made on another device"
+        );
+        assert_eq!(
+            pipelines.format, render_target_config.format,
+            "the render pipelines were made for another render target format"
+        );
         super::common::maybe_warn_about_webgl_feature_conflict();
 
         let mut settings = settings;
@@ -224,15 +296,10 @@ impl Renderer {
         let (scene_preparer, resources) = ScenePreparer::new(&mut settings, &device_limits);
         let resource_texture_dimension_2d = device_limits.resource_texture_dimension_2d();
 
-        let programs = Programs::new(
-            device,
-            render_target_config,
-            settings.pipeline_cache.as_ref(),
-        );
         let gpu_resources = GpuResources::new(
             device,
             queue,
-            &programs,
+            &pipelines.programs,
             &resources.image_cache,
             RenderSize {
                 width: render_target_config.width,
@@ -244,15 +311,20 @@ impl Renderer {
         let renderer = Self {
             device: device.clone(),
             queue: queue.clone(),
-            programs,
+            pipelines,
             resources: gpu_resources,
             scene_preparer,
-            target_format: render_target_config.format,
             region_rects: Vec::new(),
             atlas_clear_scratch: Vec::new(),
         };
 
         (renderer, resources)
+    }
+
+    /// The pipelines this renderer renders with, which renderers for targets of the same format on
+    /// the same device can share ([`Renderer::new_with_pipelines`]).
+    pub fn pipelines(&self) -> &RenderPipelines {
+        &self.pipelines
     }
 
     /// Creates a depth texture view compatible with [`render`](Self::render).
@@ -291,7 +363,7 @@ impl Renderer {
         self.resources = GpuResources::new(
             &self.device,
             &self.queue,
-            &self.programs,
+            &self.pipelines.programs,
             &resources.image_cache,
             self.resources.render_size,
             self.scene_preparer.layers_config,
@@ -553,8 +625,11 @@ impl Renderer {
             current_allocations,
             |id, image, region| texture_bindings.encode_paint(id, image, region, view.texture()),
         )?;
-        self.resources
-            .prepare_intermediate_textures(&self.device, &self.programs, &schedule);
+        self.resources.prepare_intermediate_textures(
+            &self.device,
+            &self.pipelines.programs,
+            &schedule,
+        );
         // TODO: For the time being, we upload the entire alpha buffer as one big chunk. As a future
         // refinement, we could have a bounded alpha buffer, and break draws when the alpha
         // buffer fills.
@@ -563,7 +638,7 @@ impl Renderer {
         let strip_bytes = (strip_count * size_of::<GpuStrip>()) as u64;
         self.resources.prepare(
             &self.device,
-            &self.programs,
+            &self.pipelines.programs,
             encoder,
             &mut self.scene_preparer.gradient_cache,
             &self.scene_preparer.encoded_paints,
@@ -580,7 +655,7 @@ impl Renderer {
             .begin_frame(&self.device, strip_bytes);
 
         let mut ctx = RendererContext {
-            programs: &self.programs,
+            programs: &self.pipelines.programs,
             resources: &mut self.resources,
             device: &self.device,
             encoder,
@@ -645,7 +720,7 @@ impl Renderer {
                 &self.device,
                 &mut encoder,
                 view,
-                &self.programs.clear.layer,
+                &self.pipelines.programs.clear.layer,
                 [atlas_width, atlas_height],
                 AlphaColor::TRANSPARENT,
                 page.iter().map(|region| {
