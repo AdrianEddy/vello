@@ -29,6 +29,7 @@ vello_gpu = { workspace = true, features = [
     "wgpu_default",
     "all_shader_features",
     "probe",
+    "test_hooks",
 ] }
 fearless_simd = { workspace = true }
 wgpu = { workspace = true, default-features = true }

@@ -66,6 +66,8 @@ mod webgl_texture_target;
 #[cfg(not(target_arch = "wasm32"))]
 mod wgpu_external_texture;
 #[cfg(not(target_arch = "wasm32"))]
+mod wgpu_out_of_memory;
+#[cfg(not(target_arch = "wasm32"))]
 mod wgpu_probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod wgpu_resource_texture;

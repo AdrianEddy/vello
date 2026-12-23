@@ -12,10 +12,15 @@ use core::marker::PhantomData;
 use wgpu::{AdapterInfo, Backend, Device, DeviceType, Extent3d, Texture, TextureDescriptor};
 
 std::thread_local! {
-    static REFUSAL: RefCell<Option<Refuse>> = const { RefCell::new(None) };
+    static REFUSAL: RefCell<Option<Refusal>> = const { RefCell::new(None) };
 }
 
 type Refuse = Box<dyn FnMut(&str, u32, u32) -> bool>;
+
+struct Refusal {
+    refuse: Refuse,
+    answer_late: bool,
+}
 
 /// While it lives, devices have no memory for some of the textures that renderers make on this
 /// thread: the intermediate textures and the textures of packed scene data.
@@ -48,7 +53,20 @@ impl TextureRefusal {
     /// Refuses the textures for which `refuse` returns `true`, given their label, width and height.
     /// It is called for each texture, so it can count them too.
     pub fn new(refuse: impl FnMut(&str, u32, u32) -> bool + 'static) -> Self {
-        let previous = REFUSAL.replace(Some(Box::new(refuse)));
+        Self::set(refuse, false)
+    }
+
+    /// Like [`new`](Self::new), but the renderer hears of a refused intermediate texture only at
+    /// its next render, as on the browser's WebGPU backend.
+    pub fn answered_late(refuse: impl FnMut(&str, u32, u32) -> bool + 'static) -> Self {
+        Self::set(refuse, true)
+    }
+
+    fn set(refuse: impl FnMut(&str, u32, u32) -> bool + 'static, answer_late: bool) -> Self {
+        let previous = REFUSAL.replace(Some(Refusal {
+            refuse: Box::new(refuse),
+            answer_late,
+        }));
         assert!(
             previous.is_none(),
             "a thread has one `TextureRefusal` at a time"
@@ -79,10 +97,10 @@ pub(crate) fn refused_texture(
     width: u32,
     height: u32,
 ) -> Option<Texture> {
-    let refused = REFUSAL.with_borrow_mut(|refuse| {
-        refuse
+    let refused = REFUSAL.with_borrow_mut(|refusal| {
+        refusal
             .as_mut()
-            .is_some_and(|refuse| refuse(label, width, height))
+            .is_some_and(|refusal| (refusal.refuse)(label, width, height))
     });
     if !refused {
         return None;
@@ -104,4 +122,9 @@ pub(crate) fn refused_texture(
         view_formats: &[],
         texture_binding_view_dimension: None,
     }))
+}
+
+/// Whether the device's answer comes after the render that asked.
+pub(crate) fn answers_late() -> bool {
+    REFUSAL.with_borrow(|refusal| refusal.as_ref().is_some_and(|refusal| refusal.answer_late))
 }

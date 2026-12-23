@@ -406,12 +406,27 @@ impl Renderer {
     /// [`RenderError::MissingAtlasEntry`], or draws another glyph that took its place; such a scene
     /// must be encoded again.
     ///
+    /// If the device has no memory for an intermediate texture that the scene needs, this returns
+    /// [`IntermediateTextureError::OutOfMemory`] and records nothing into `encoder`. The renderer
+    /// keeps the intermediate textures it has, so scenes that fit into them still render, as long as
+    /// the device isn't lost over the shortage. Rendering the scene again asks the device again. It
+    /// keeps failing while there is no memory for the larger textures beside the ones they replace;
+    /// [`reset_and_shrink`](Self::reset_and_shrink) drops those.
+    ///
+    /// The browser's WebGPU backend reports missing memory only after this has returned: the
+    /// submission of `encoder` fails there. Once the browser has reported it, the next render drops
+    /// the intermediate textures and asks for new ones. wgpu's OpenGL backend doesn't report it.
+    ///
+    /// Either way, if the texture was needed to draw new glyphs into the atlas, those can be missing
+    /// from later renders until `reset_and_shrink`.
+    ///
     /// The commands are recorded into `encoder`, which must be submitted to the renderer's queue
     /// before the next call to `render`: a later render may clear and reuse the atlas slots of
     /// the pixmaps and cached glyphs that this scene draws. If this is not done, subsequent calls
     /// to `render` might produce invalid rendering.
     ///
     /// [`TextureId`]: vello_common::TextureId
+    /// [`IntermediateTextureError::OutOfMemory`]: crate::IntermediateTextureError::OutOfMemory
     pub fn render(
         &mut self,
         scene: &Scene,
@@ -597,6 +612,12 @@ impl Renderer {
         region: Option<&[RectU16]>,
     ) -> Result<(), RenderError> {
         self.resources.depth_cleared_this_frame = false;
+        self.resources.recover_from_late_refusal(
+            &self.device,
+            &self.pipelines.programs,
+            &mut self.scene_preparer.gradient_cache,
+            self.scene_preparer.layers_config.min_texture_size,
+        );
         self.scene_preparer.gradient_cache.maintain();
         let current_allocations = self.current_allocations();
         let root_scissors = region.map(|rects| {
@@ -629,7 +650,7 @@ impl Renderer {
             &self.device,
             &self.pipelines.programs,
             &schedule,
-        );
+        )?;
         // TODO: For the time being, we upload the entire alpha buffer as one big chunk. As a future
         // refinement, we could have a bounded alpha buffer, and break draws when the alpha
         // buffer fills.

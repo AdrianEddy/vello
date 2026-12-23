@@ -11,6 +11,7 @@ use crate::render::wgpu::passes::filter::{
 use crate::render::wgpu::passes::strip::StripTargetKind;
 use crate::render::wgpu::queue_staging::QueueStaging;
 use crate::render::wgpu::{TextureBinding, TextureBindings};
+use crate::{IntermediateTextureError, RenderError, ResourceTexture};
 use crate::{
     LayersConfig, RenderSize,
     filter::FilterContext,
@@ -23,9 +24,14 @@ use crate::{
     schedule::Schedule,
     target::{BlendPassBindings, FilterPassBindings, LayerTextureId},
 };
-use crate::{RenderError, ResourceTexture};
-use alloc::vec::Vec;
-use core::{borrow::Borrow, fmt::Debug, num::NonZeroU64};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use core::{
+    borrow::Borrow,
+    fmt::Debug,
+    num::NonZeroU64,
+    sync::atomic::{AtomicBool, Ordering},
+    task::{Context, Poll, Waker},
+};
 use hashbrown::HashMap;
 use vello_common::image_cache::ImageCache;
 use vello_common::multi_atlas::AtlasConfig;
@@ -519,6 +525,9 @@ pub(crate) struct GpuResources {
     pub(crate) scene_offset: (i32, i32),
     /// Whether the depth buffer has been cleared this frame.
     pub(crate) depth_cleared_this_frame: bool,
+    /// Whether the device had no memory for an intermediate texture that is in use already. Set by
+    /// the browser's WebGPU backend only, which answers that late.
+    refused_late: Arc<AtomicBool>,
 }
 
 impl GpuResources {
@@ -651,6 +660,7 @@ impl GpuResources {
             render_size,
             scene_offset: (0, 0),
             depth_cleared_this_frame: false,
+            refused_late: Arc::default(),
         }
     }
 
@@ -672,17 +682,13 @@ impl GpuResources {
 pub(crate) const SIZE_OF_CONFIG: NonZeroU64 = NonZeroU64::new(size_of::<Config>() as u64).unwrap();
 
 impl GpuResources {
-    fn create_intermediate_texture(
-        device: &Device,
-        size: SizeU16,
-        label: &'static str,
-    ) -> TextureView {
+    fn create_intermediate_texture(device: &Device, size: SizeU16, label: &'static str) -> Texture {
         let (width, height) = (u32::from(size.width()), u32::from(size.height()));
         #[cfg(feature = "test_hooks")]
         if let Some(refused) = crate::test_hooks::refused_texture(device, label, width, height) {
-            return refused.create_view(&TextureViewDescriptor::default());
+            return refused;
         }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: Extent3d {
                 width,
@@ -696,73 +702,176 @@ impl GpuResources {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
             texture_binding_view_dimension: None,
-        });
-
-        texture.create_view(&TextureViewDescriptor::default())
+        })
     }
 
+    /// Makes the intermediate textures that `schedule` needs and that don't exist yet.
+    ///
+    /// They are put in place once the device has confirmed that it has memory for all of them. If
+    /// it doesn't, everything stays as it is, so later renders can use the textures that exist.
+    ///
+    /// The browser's WebGPU backend confirms nothing before the textures are used; see
+    /// [`recover_from_late_refusal`](Self::recover_from_late_refusal).
     pub(crate) fn prepare_intermediate_textures(
         &mut self,
         device: &Device,
         programs: &Programs,
         schedule: &Schedule,
-    ) {
+    ) -> Result<(), IntermediateTextureError> {
         let requirements = schedule.intermediate_texture_requirements();
         let texture_size = requirements.size;
-        let current_size = self.texture_size;
-        let allocations = requirements.allocations;
-        let layer_pages = allocations.layer_pages;
-        let scratch_required = allocations.scratch;
-        let size_changed = current_size != texture_size;
-
-        if size_changed {
-            self.layer_config_buffer = Self::create_config_buffer(
-                device,
-                u32::from(texture_size.width()),
-                u32::from(texture_size.height()),
-                self.resource_texture_dimension_2d,
-            );
+        // Note: Currently, `texture_size` only grows across frames, so if this condition is true it
+        // means that the new required size is larger than what we currently have.
+        let size_changed = self.texture_size != texture_size;
+        let missing_pages: [usize; 2] = core::array::from_fn(|index| {
+            let existing = if size_changed {
+                0
+            } else {
+                self.layer_textures[index].len()
+            };
+            requirements.allocations.layer_pages[index].saturating_sub(existing)
+        });
+        let scratch_missing =
+            requirements.allocations.scratch && (size_changed || self.scratch_texture.is_none());
+        if missing_pages == [0, 0] && !scratch_missing {
+            return Ok(());
         }
 
-        for (index, textures) in self.layer_textures.iter_mut().enumerate() {
-            let required_page_count = layer_pages[index];
-            // Note: Currently, `texture_size` only grows across frames, so if this condition
-            // is true it means that the new required size is larger than what we currently have.
-            if size_changed {
-                for texture in textures.iter_mut() {
-                    *texture = Self::create_intermediate_texture(
+        let error_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let new_layer_textures = missing_pages.map(|count| {
+            (0..count)
+                .map(|_| {
+                    Self::create_intermediate_texture(
                         device,
                         texture_size,
                         "Layer Intermediate Texture",
-                    );
-                }
-            }
-
-            textures.extend((textures.len()..required_page_count).map(|_| {
-                Self::create_intermediate_texture(
-                    device,
-                    texture_size,
-                    "Layer Intermediate Texture",
-                )
-            }));
-        }
-        let scratch_changed = (self.scratch_texture.is_some() && size_changed)
-            || (self.scratch_texture.is_none() && scratch_required);
-        if scratch_changed {
-            self.scratch_texture = Some(ScratchTexture::new(Self::create_intermediate_texture(
-                device,
-                texture_size,
-                "Scratch Texture",
-            )));
-        }
-
-        self.texture_size = texture_size;
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        let new_scratch_texture = scratch_missing
+            .then(|| Self::create_intermediate_texture(device, texture_size, "Scratch Texture"));
+        // Before the views are made: a view of a texture that has no memory is another error.
+        self.check_memory(error_scope)?;
 
         if size_changed {
-            self.clear_layer_bind_group_caches();
+            self.drop_intermediate_textures(device, programs, texture_size);
+        }
+        for (textures, new) in self.layer_textures.iter_mut().zip(new_layer_textures) {
+            textures.extend(
+                new.iter()
+                    .map(|texture| texture.create_view(&TextureViewDescriptor::default())),
+            );
+        }
+        if let Some(texture) = new_scratch_texture {
+            self.scratch_texture = Some(ScratchTexture::new(
+                texture.create_view(&TextureViewDescriptor::default()),
+            ));
+            self.update_scratch_bind_groups(device, programs);
         }
 
-        if scratch_changed {
+        Ok(())
+    }
+
+    /// Pops `error_scope` and returns an error if the device had no memory for a texture made in
+    /// it.
+    ///
+    /// If the device answers later, this sets `refused_late` then.
+    fn check_memory(
+        &self,
+        error_scope: wgpu::ErrorScopeGuard,
+    ) -> Result<(), IntermediateTextureError> {
+        let mut answer = Box::pin(error_scope.pop());
+        let ready = answer
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        #[cfg(feature = "test_hooks")]
+        if crate::test_hooks::answers_late() {
+            if matches!(ready, Poll::Ready(Some(_))) {
+                self.refused_late.store(true, Ordering::Relaxed);
+            }
+            return Ok(());
+        }
+        match ready {
+            Poll::Ready(None) => Ok(()),
+            Poll::Ready(Some(_)) => Err(IntermediateTextureError::OutOfMemory),
+            Poll::Pending => {
+                #[cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))]
+                {
+                    let refused_late = Arc::clone(&self.refused_late);
+                    wasm_bindgen_futures::spawn_local(async move {
+                        if answer.await.is_some() {
+                            refused_late.store(true, Ordering::Relaxed);
+                        }
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Drops the intermediate textures if the device had no memory for some of them but only said
+    /// so after they were used, as the browser's WebGPU backend does.
+    ///
+    /// The commands of an encoder that used them were lost, and with them the uploads that were
+    /// recorded into it. The view's size and the gradient ramps are made up for here, as later
+    /// renders would not upload them again. Glyphs that were to be drawn into the atlas are not:
+    /// they can be missing until the renderer is reset.
+    pub(crate) fn recover_from_late_refusal(
+        &mut self,
+        device: &Device,
+        programs: &Programs,
+        gradient_cache: &mut GradientRampCache,
+        min_texture_size: SizeU16,
+    ) {
+        if !self.refused_late.load(Ordering::Relaxed) {
+            return;
+        }
+
+        // A new flag: answers for the textures that are dropped here don't matter any more.
+        self.refused_late = Arc::default();
+        // The browser gives back the memory of a texture that is only dropped when it next collects
+        // garbage, which can be after the new textures are made. They can be destroyed because the
+        // encoder that used them has been submitted, as `Renderer::render` asks for.
+        for view in self
+            .layer_textures
+            .iter()
+            .flatten()
+            .chain(self.scratch_texture.as_ref().map(ScratchTexture::get))
+        {
+            view.texture().destroy();
+        }
+        self.drop_intermediate_textures(device, programs, min_texture_size);
+        self.view_config_buffer = Self::create_config_buffer(
+            device,
+            u32::from(self.render_size.width),
+            u32::from(self.render_size.height),
+            self.resource_texture_dimension_2d,
+        );
+        self.scene_offset = (0, 0);
+        gradient_cache.mark_changed();
+    }
+
+    /// Drops all intermediate textures and the bind groups that hold them. The next ones will have
+    /// the size `texture_size`.
+    fn drop_intermediate_textures(
+        &mut self,
+        device: &Device,
+        programs: &Programs,
+        texture_size: SizeU16,
+    ) {
+        self.texture_size = texture_size;
+        self.layer_config_buffer = Self::create_config_buffer(
+            device,
+            u32::from(texture_size.width()),
+            u32::from(texture_size.height()),
+            self.resource_texture_dimension_2d,
+        );
+        for textures in &mut self.layer_textures {
+            textures.clear();
+        }
+        self.clear_layer_bind_group_caches();
+        if self.scratch_texture.take().is_some() {
             self.update_scratch_bind_groups(device, programs);
         }
     }
@@ -774,7 +883,10 @@ impl GpuResources {
     }
 
     fn update_scratch_bind_groups(&mut self, device: &Device, programs: &Programs) {
-        let scratch_view = self.scratch_view();
+        let scratch_view = self
+            .scratch_texture
+            .as_ref()
+            .map_or(&self.placeholder_external_texture_view, ScratchTexture::get);
         let filter_original_bind_group = create_filter_original_texture_bind_group(
             device,
             &programs.filter.input_bind_group_layouts[1],

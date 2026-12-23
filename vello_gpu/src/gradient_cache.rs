@@ -139,6 +139,12 @@ impl GradientRampCache {
         self.has_changed = false;
     }
 
+    /// Mark the luts as changed, for when their last upload was lost.
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn mark_changed(&mut self) {
+        self.has_changed = true;
+    }
+
     /// Remove multiple LRU entries and compact the LUTs vector.
     fn evict(&mut self, count: usize) {
         if count == 0 {

@@ -4838,6 +4838,7 @@ dependencies = [
  "vello_common",
  "vello_gpu_shaders",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "wgpu 31.0.1",
 ]

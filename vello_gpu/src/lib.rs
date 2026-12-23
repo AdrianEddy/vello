@@ -259,6 +259,9 @@ pub enum IntermediateTextureError {
         /// The configured maximum number of intermediate textures.
         max: usize,
     },
+    /// The device has no memory for an intermediate texture that a render requires.
+    #[error("The device has no memory for an intermediate texture")]
+    OutOfMemory,
 }
 
 #[cfg(test)]

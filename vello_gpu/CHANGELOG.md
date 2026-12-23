@@ -34,6 +34,7 @@ This release has an [MSRV][] of 1.89.
 - Glyphs evicted from the atlas by age are cleared at the start of the next render, in one pass per atlas page. On wgpu this makes large evictions much faster. ([#2158][] by [@AdrianEddy][])
 - Drawing pixel-aligned rectangles is cheaper. ([#1784][] by [@AdrianEddy][])
 - The wgpu renderer keeps the bind group of each bound external texture across renders, as long as the `TextureBindings` passed to each render bind that texture under the same `TextureId`, instead of creating it for every render. A bind group holds on to its texture, so the texture of a binding that is replaced or removed now stays alive until the renderer's next render or `reset_and_shrink`. ([#2163][] by [@AdrianEddy][])
+- Breaking change: `IntermediateTextureError` has a new variant, `OutOfMemory`.
 - On the browser's WebGPU backend, a wgpu render that stages at most 256 KiB of data (strips, alphas, paints and the like) stages it through the queue (`Queue::write_buffer` into reusable buffers) instead of through mapped buffers, which the renderer had to unmap and map again on every submit. A render that stages more still goes through mapped buffers, which cost less per byte. This needs the new `webgpu` feature, which `wgpu_default` enables. ([#2164][] by [@AdrianEddy][])
 
 ### Fixed
@@ -45,6 +46,7 @@ This release has an [MSRV][] of 1.89.
 - `ClearSettings::Rects` uses the unquantized premultiplied color, as `ClearSettings::Viewport` does, instead of an 8-bit approximation. ([#2154][] by [@AdrianEddy][])
 - Content past the right or bottom edge of a scene is no longer drawn up to the next tile boundary when that edge lies inside the target. ([#2153][] by [@AdrianEddy][])
 - Draws after the first 2^24 - 1 opaque draws of a render being drawn out of order or not at all. ([#2152][] by [@AdrianEddy][])
+- On wgpu, a render for which the device has no memory for an intermediate texture now fails with `IntermediateTextureError::OutOfMemory`, and later renders use the textures that the renderer has or ask the device again. Before, it reported a wgpu error to the device's uncaptured error handler, which panics by default, and the renderer kept the unusable texture, so that every later render that needed it failed too. The browser's WebGPU backend reports missing memory only after the render: what that render drew is still lost, and the next render after the report asks for the textures again. A glyph that a failed or lost render was the first to draw can stay missing until `Renderer::reset_and_shrink`.
 - Edge pixels of anti-aliased rectangles differing from `vello_cpu`, and from the same rectangles under a clip path, by up to two levels. Corner pixels can still differ by one level. ([#1784][] by [@AdrianEddy][])
 
 ## [0.5.0][] - 2026-12-07

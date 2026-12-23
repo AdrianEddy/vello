@@ -42,6 +42,9 @@ web-sys = { workspace = true, features = [
     "WebGlVertexArrayObject",
 ], optional = true }
 
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies]
+wasm-bindgen-futures = { workspace = true, optional = true }
+
 [dev-dependencies]
 png = { workspace = true }
 pollster = { workspace = true }
@@ -65,7 +68,7 @@ gradient_sweep = ["vello_gpu_shaders?/gradient_sweep"]
 wgpu_external_texture = ["vello_gpu_shaders?/wgpu_external_texture"]
 std = ["vello_common/std", "glifo?/std"]
 libm = ["vello_common/libm", "glifo?/libm"]
-wgpu = ["dep:wgpu", "dep:vello_gpu_shaders"]
+wgpu = ["dep:wgpu", "dep:vello_gpu_shaders", "dep:wasm-bindgen-futures"]
 # Enable wgpu with its default features. If you need to customise the set of enabled wgpu features,
 # please disable this crate's default features, enable its "wgpu" feature, then depend on wgpu directly
 # with the features which you need enabled.
