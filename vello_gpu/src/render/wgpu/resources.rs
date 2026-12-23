@@ -677,11 +677,16 @@ impl GpuResources {
         size: SizeU16,
         label: &'static str,
     ) -> TextureView {
+        let (width, height) = (u32::from(size.width()), u32::from(size.height()));
+        #[cfg(feature = "test_hooks")]
+        if let Some(refused) = crate::test_hooks::refused_texture(device, label, width, height) {
+            return refused.create_view(&TextureViewDescriptor::default());
+        }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: Extent3d {
-                width: u32::from(size.width()),
-                height: u32::from(size.height()),
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -871,6 +876,10 @@ impl GpuResources {
         width: u32,
         height: u32,
     ) -> Texture {
+        #[cfg(feature = "test_hooks")]
+        if let Some(refused) = crate::test_hooks::refused_texture(device, label, width, height) {
+            return refused;
+        }
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: Extent3d {

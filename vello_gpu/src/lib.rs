@@ -124,6 +124,9 @@ mod resources;
 mod scene;
 mod schedule;
 mod target;
+#[cfg(feature = "test_hooks")]
+#[doc(hidden)]
+pub mod test_hooks;
 #[cfg(feature = "text")]
 mod text;
 

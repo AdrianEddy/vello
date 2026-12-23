@@ -77,6 +77,8 @@ webgpu = ["wgpu", "wgpu/webgpu"]
 # Add support for text rendering.
 text = ["dep:glifo", "glifo/std"]
 probe = ["vello_common/probe"]
+# For tests only: lets a test have the device refuse textures.
+test_hooks = ["wgpu"]
 webgl = [
     "dep:js-sys",
     "dep:wasm-bindgen",
