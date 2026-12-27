@@ -58,6 +58,7 @@ pub(crate) struct StripBufferArena {
 /// [`QUEUE_STAGING_BUDGET`], the belt otherwise.
 #[derive(Debug)]
 pub(crate) struct UploadStagingBelt {
+    device: Device,
     pub(crate) belt: StagingBelt,
     /// The belt's chunk size.
     capacity: u64,
@@ -156,6 +157,7 @@ impl UploadStagingBelt {
 
     fn with(device: &Device, queued: Option<QueueStaging>, queue_budget: u64) -> Self {
         Self {
+            device: device.clone(),
             belt: StagingBelt::new(device.clone(), COPY_BUFFER_ALIGNMENT),
             capacity: COPY_BUFFER_ALIGNMENT,
             frame_allocated: 0,
@@ -249,6 +251,37 @@ impl UploadStagingBelt {
         }
     }
 
+    /// Writes `slices`, back to back, into `size` bytes of the belt at a multiple of `alignment`.
+    /// Returns the chunk and the offset to copy them from, and their total length.
+    ///
+    /// The belt can hand out a chunk that is not mapped. It takes a chunk back even if it could not
+    /// be mapped again (gfx-rs/wgpu#8604), which fails on a lost device and for a chunk whose
+    /// creation had failed, and a lost device takes the mapping of the others away. A new chunk is
+    /// mapped by its creation if that succeeds, so such a belt is replaced. If the new chunk is not
+    /// mapped either, nothing is written, and wgpu refuses the render that copies from it.
+    fn write_belt<'a>(
+        &mut self,
+        size: NonZeroU64,
+        alignment: u64,
+        slices: impl IntoIterator<Item = &'a [u8]>,
+    ) -> (Buffer, u64, usize) {
+        let alignment = NonZeroU64::new(alignment).unwrap();
+        let mut slice = self.belt.allocate(size, alignment);
+        let mut view = slice.get_mapped_range_mut();
+        if view.is_err() {
+            // The render may copy from the old belt's other chunks, which have to be unmapped then.
+            self.belt.finish();
+            self.belt = StagingBelt::new(self.device.clone(), self.capacity);
+            slice = self.belt.allocate(size, alignment);
+            view = slice.get_mapped_range_mut();
+        }
+        let len = match &mut view {
+            Ok(view) => fill(view, slices),
+            Err(_) => slices.into_iter().map(<[u8]>::len).sum(),
+        };
+        (slice.buffer().clone(), slice.offset(), len)
+    }
+
     /// Uploads `slices`, back to back, into `target` at `offset`. `size` is their total length.
     pub(crate) fn write_buffer<'a>(
         &mut self,
@@ -258,18 +291,12 @@ impl UploadStagingBelt {
         size: NonZeroU64,
         slices: impl IntoIterator<Item = &'a [u8]>,
     ) {
-        let len = match self.staging_for(size, size.get() as usize) {
-            Some(queued) => {
-                let (chunk, chunk_offset, len) = queued.write(size, COPY_BUFFER_ALIGNMENT, slices);
-                encoder.copy_buffer_to_buffer(&chunk, chunk_offset, target, offset, size.get());
-                len
-            }
-            None => fill(
-                &mut self.belt.write_buffer(encoder, target, offset, size),
-                slices,
-            ),
+        let (chunk, chunk_offset, len) = match self.staging_for(size, size.get() as usize) {
+            Some(queued) => queued.write(size, COPY_BUFFER_ALIGNMENT, slices),
+            None => self.write_belt(size, COPY_BUFFER_ALIGNMENT, slices),
         };
         debug_assert_eq!(len as u64, size.get(), "the slices fill the upload");
+        encoder.copy_buffer_to_buffer(&chunk, chunk_offset, target, offset, size.get());
     }
 
     pub(crate) fn upload_texture(
@@ -297,21 +324,10 @@ impl UploadStagingBelt {
         let bytes_per_row = texture.width() * bytes_per_texel;
         let rows = data_len.div_ceil(bytes_per_row as usize) as u32;
         let size = NonZeroU64::new(u64::from(rows) * u64::from(bytes_per_row)).unwrap();
+        let alignment = u64::from(bytes_per_texel).max(COPY_BUFFER_ALIGNMENT);
         let (buffer, buffer_offset, len) = match self.staging_for(size, data_len) {
-            Some(queued) => {
-                let alignment = u64::from(bytes_per_texel).max(COPY_BUFFER_ALIGNMENT);
-                queued.write(size, alignment, chunks)
-            }
-            None => {
-                let slice = self
-                    .belt
-                    .allocate(size, NonZeroU64::new(u64::from(bytes_per_texel)).unwrap());
-                let mut view = slice
-                    .get_mapped_range_mut()
-                    .expect("staging buffer must be mapped");
-                let len = fill(&mut view, chunks);
-                (slice.buffer().clone(), slice.offset(), len)
-            }
+            Some(queued) => queued.write(size, alignment, chunks),
+            None => self.write_belt(size, alignment, chunks),
         };
         debug_assert_eq!(
             len, data_len,
@@ -1334,3 +1350,6 @@ impl GpuResources {
             .upload(&mut self.staging_belt, encoder, gradient_cache.luts());
     }
 }
+
+#[cfg(all(test, feature = "wgpu_default", not(target_arch = "wasm32")))]
+mod tests;

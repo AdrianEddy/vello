@@ -51,6 +51,9 @@ pollster = { workspace = true }
 vello_common = { workspace = true, features = ["pico_svg"] }
 roxmltree = "0.20.0"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }
+
 [features]
 default = ["wgpu", "wgpu_default", "text", "all_shader_features"]
 # Enable all optional shader features.

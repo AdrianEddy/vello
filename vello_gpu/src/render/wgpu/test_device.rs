@@ -4,7 +4,7 @@
 //! The device of the unit tests that need a GPU.
 //!
 //! This module and those tests are built with the `wgpu_default` feature only: with `wgpu` alone,
-//! nothing enables a wgpu backend in this crate's tests, and making a wgpu instance panics.
+//! nothing enables a wgpu backend with a GPU in this crate's tests.
 
 extern crate std;
 
