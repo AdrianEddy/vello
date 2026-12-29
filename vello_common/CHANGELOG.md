@@ -38,6 +38,7 @@ This release has an [MSRV][] of 1.89.
 
 - Drop shadows no longer fade out at the edge of the viewport they point towards. ([#2150][] by [@LaurenzV][])
 - Blurred rounded rectangles are blurred with a standard deviation of `std_dev` instead of `std_dev / √2`. ([#2062][] by [@YevheniiKotyrlo][])
+- Intersecting a clip path that ends exactly on the right edge of the viewport no longer overflows.
 
 ## [0.5.0][] - 2026-12-07
 

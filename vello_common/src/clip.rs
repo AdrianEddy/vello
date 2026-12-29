@@ -848,7 +848,7 @@ mod tests {
         first_strip_at_or_after, intersect,
     };
     use crate::geometry::{PaddingU16, RectU16};
-    use crate::kurbo::{Affine, BezPath, Rect};
+    use crate::kurbo::{Affine, BezPath, Rect, Shape};
     use crate::peniko::Fill;
     use crate::strip::Strip;
     use crate::strip_generator::{StripGenerator, StripStorage};
@@ -903,6 +903,28 @@ mod tests {
             clips.get().unwrap().shape,
             ClipShape::AxisAlignedRect(first)
         );
+    }
+
+    #[test]
+    fn clip_path_ending_on_right_viewport_edge() {
+        let mut generator = StripGenerator::new(100, 100, Level::baseline());
+        let mut clips = ClipState::new();
+        // In one tile row, the first edge is culled and the second lies on the edge of the viewport.
+        let mut steps = Rect::new(80.0, 0.0, 101.0, 1.0).to_path(0.1);
+        steps.extend(Rect::new(80.0, 1.0, 100.0, 2.0).path_elements(0.1));
+
+        clips.push_clip_path(
+            &steps,
+            &mut generator,
+            Fill::NonZero,
+            Affine::IDENTITY,
+            None,
+        );
+        let bbox = RectU16::new(80, 0, 100, 4);
+        assert_eq!(clips.get().unwrap().path.bbox, bbox);
+
+        clips.push_clip_rect(&Rect::new(0.0, 0.0, 110.0, 110.0), &mut generator);
+        assert_eq!(clips.get().unwrap().path.bbox, bbox);
     }
 
     #[test]

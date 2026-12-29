@@ -920,7 +920,8 @@ impl Tiles {
             } else {
                 // Case line is fully contained within a single tile: These also cannot cross edges!
                 let tile = Tile::new_clamped(
-                    (line_left_x as u16).min(tile_columns + 1),
+                    // A line can lie exactly on the right edge of the viewport.
+                    (line_left_x as u16).min(tile_columns.saturating_sub(1)),
                     y_top_tiles,
                     line_idx,
                     ((f32::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT,
@@ -1281,7 +1282,8 @@ impl Tiles {
             } else {
                 // Case: Line is fully contained within a single tile.
                 let tile = Tile::new_clamped(
-                    (line_left_x as u16).min(tile_columns + 1),
+                    // A line can lie exactly on the right edge of the viewport.
+                    (line_left_x as u16).min(tile_columns.saturating_sub(1)),
                     y_top_tiles,
                     line_idx,
                     ((f32::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT,
@@ -1711,6 +1713,25 @@ mod tests {
             Tile::new(0, 0, 2, W | B | T),
             Tile::new(0, 1, 2, W | T),
         ];
+
+        tiles.assert_tiles_match(&lines, VIEW_DIM, VIEW_DIM, &expected);
+    }
+
+    #[test]
+    fn vertical_line_on_right_viewport_edge() {
+        let lines = [
+            Line {
+                p0: Point { x: F_V_DIM, y: 1.0 },
+                p1: Point { x: F_V_DIM, y: 3.0 },
+            },
+            Line {
+                p0: Point { x: F_V_DIM, y: 4.0 },
+                p1: Point { x: F_V_DIM, y: 6.0 },
+            },
+        ];
+
+        let mut tiles = new_tiles();
+        let expected = [Tile::new(24, 0, 0, 0), Tile::new(24, 1, 1, W)];
 
         tiles.assert_tiles_match(&lines, VIEW_DIM, VIEW_DIM, &expected);
     }
